@@ -50,7 +50,7 @@ async function startServer() {
     {
       id: "1",
       userId: "system",
-      userName: "HanssonHub",
+      userName: "Home Security",
       text: "Welcome to the home chat! This is a secure space for your family.",
       timestamp: new Date().toISOString(),
       type: "text"

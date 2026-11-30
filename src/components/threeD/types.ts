@@ -377,7 +377,7 @@ export function createSampleHouseModel(
 
   return {
     id: 'prop-main',
-    name: 'Hansson Smart Estate',
+    name: 'Home Security Estate',
     hasProperty: true,
     width: 38,
     depth: 28,

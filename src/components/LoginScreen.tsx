@@ -317,7 +317,7 @@ export function LoginScreen({ onLoginSuccess, theme, toggleTheme }: LoginScreenP
           <div className="text-center space-y-3 mb-10 z-10">
             <div className="flex items-center justify-center gap-2.5">
               <ShieldCheck className="h-9 w-9 text-slate-900 dark:text-zinc-100 filter drop-shadow-[0_2px_4px_rgba(0,0,0,0.1)]" />
-              <h2 className="text-3xl font-black text-slate-900 dark:text-zinc-100 tracking-wider uppercase">Hansson Hub</h2>
+              <h2 className="text-3xl font-black text-slate-900 dark:text-zinc-100 tracking-wider uppercase">Home Security</h2>
             </div>
             <p className="text-xs text-slate-500 dark:text-zinc-400 font-bold tracking-[0.2em] uppercase">
               Select an authorized profile to unlock
@@ -498,17 +498,12 @@ export function LoginScreen({ onLoginSuccess, theme, toggleTheme }: LoginScreenP
             boxShadow: '0 0 35px rgba(0,0,0,0.12), 0 0 15px rgba(0,0,0,0.06)'
           }}
         >
-          {/* Header element: ShieldCheck icon before "Hansson Hub", subtext below */}
+          {/* Header element: ShieldCheck icon before "Home Security" */}
           <div className="space-y-2 select-none">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-7 w-7 text-slate-900 dark:text-zinc-100 shrink-0" />
-              <h2 className="text-2xl font-black text-slate-900 dark:text-zinc-100 tracking-tight uppercase">Hansson Hub</h2>
+              <h2 className="text-2xl font-black text-slate-900 dark:text-zinc-100 tracking-tight uppercase">Home Security</h2>
             </div>
-            <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed font-semibold uppercase tracking-wider">
-              {pendingAuth
-                ? 'Two-step authorization required'
-                : 'Enter authorized credentials to proceed'}
-            </p>
           </div>
 
           {pendingAuth ? (

@@ -15180,7 +15180,7 @@ export default function App() {
                 <Building2 className="h-8 w-8 text-primary" />
                 <h1 className="text-3xl font-bold tracking-tight">All Rooms</h1>
               </div>
-              <p className="text-slate-500 dark:text-zinc-400">Overview of all rooms in HanssonHub.</p>
+              <p className="text-slate-500 dark:text-zinc-400">Overview of all rooms in Home Security.</p>
             </div>
             {isOwner && (
               <Button size="sm" onClick={() => setIsAddRoomOpen(true)}>
@@ -16983,7 +16983,7 @@ export default function App() {
     return (
       <div className="flex h-screen w-full items-center justify-center bg-background text-slate-500 dark:text-zinc-400 flex-col gap-4">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
-        <p className="text-sm font-medium tracking-tight">Initializing HanssonHub Profile...</p>
+        <p className="text-sm font-medium tracking-tight">Initializing Home Security Profile...</p>
       </div>
     );
   }
@@ -17033,7 +17033,7 @@ export default function App() {
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shrink-0">
                 <Shield className="h-5 w-5" />
               </div>
-              <span className="text-base sm:text-lg font-bold tracking-tight hidden sm:inline">HanssonHub</span>
+              <span className="text-base sm:text-lg font-bold tracking-tight hidden sm:inline">Home Security</span>
             </div>
             
             <div className="h-6 w-[1px] bg-border shrink-0 hidden sm:block" />
@@ -17250,7 +17250,7 @@ export default function App() {
               })()}
             </DialogTitle>
           <DialogDescription>
-            Connect a new smart device to your HanssonHub.
+            Connect a new smart device to Home Security.
           </DialogDescription>
         </DialogHeader>
         <div className="flex-1 min-h-0 overflow-y-auto pr-2 scrollbar-hide">
@@ -17713,7 +17713,7 @@ export default function App() {
               Add New Room
             </DialogTitle>
             <DialogDescription>
-              Create a new room in your HanssonHub.
+              Create a new room in Home Security.
             </DialogDescription>
           </DialogHeader>
           <ScrollArea className="max-h-[60vh] overflow-y-auto px-1">
@@ -23858,7 +23858,7 @@ export default function App() {
                 <div className="mb-8 flex items-center justify-center">
                   <MessageSquare className="h-24 w-24 text-slate-300 dark:text-zinc-700" />
                 </div>
-                <h2 className="text-2xl font-bold tracking-tight mb-2 text-black dark:text-zinc-100 dark:text-white">The HanssonHub Chats</h2>
+                <h2 className="text-2xl font-bold tracking-tight mb-2 text-black dark:text-zinc-100 dark:text-white">Home Security Chats</h2>
                 <p className="text-sm text-slate-500 dark:text-zinc-400 max-w-xs">Start connecting with your peers. Pick a contact to begin a conversation.</p>
               </div>
               
@@ -25793,7 +25793,7 @@ export default function App() {
                     </div>
                   </div>
                   <div className="space-y-2">
-                    <h2 className="text-2xl font-black text-slate-800 dark:text-zinc-100 tracking-tight">HanssonHub Connect</h2>
+                    <h2 className="text-2xl font-black text-slate-800 dark:text-zinc-100 tracking-tight">Home Security Connect</h2>
                     <p className="text-sm text-[#667781] dark:text-zinc-400 font-medium leading-relaxed">
                       Select a contact from your sidebar to view history or start a new conversation.
                     </p>
@@ -26103,7 +26103,7 @@ export default function App() {
                 <h3 className="text-xl font-black tracking-tight text-white mt-1">
                   {(() => {
                     const callChat = chats.find(c => c.id === activeCall.chatId);
-                    return callChat ? getChatDisplayName(callChat) : "HanssonHub Call";
+                    return callChat ? getChatDisplayName(callChat) : "Home Security Call";
                   })()}
                 </h3>
                 <span className="text-xs text-slate-400 font-medium tracking-wide">

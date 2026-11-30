@@ -1,5 +1,5 @@
 /**
- * HanssonHub PWA Service Worker Registration & Install Management
+ * Home Security PWA Service Worker Registration & Install Management
  */
 
 let deferredInstallPrompt: any = null;
@@ -33,7 +33,7 @@ export function registerServiceWorker(): void {
                 installingWorker.state === 'installed' &&
                 navigator.serviceWorker.controller
               ) {
-                console.log('[PWA] New version of HanssonHub available!');
+                console.log('[PWA] New version of Home Security available!');
                 // Dispatch event so UI can show update notification if desired
                 window.dispatchEvent(new CustomEvent('pwa-update-available', {
                   detail: { registration }
@@ -55,7 +55,7 @@ export function registerServiceWorker(): void {
       isInstallable = true;
       console.log('[PWA] beforeinstallprompt captured, application is installable!');
       
-      // Notify components that HanssonHub is installable
+      // Notify components that Home Security is installable
       window.dispatchEvent(new CustomEvent('pwa-installable', {
         detail: { isInstallable: true }
       }));
@@ -63,7 +63,7 @@ export function registerServiceWorker(): void {
 
     // Detect when successfully installed
     window.addEventListener('appinstalled', () => {
-      console.log('[PWA] HanssonHub successfully installed as standalone application');
+      console.log('[PWA] Home Security successfully installed as standalone application');
       deferredInstallPrompt = null;
       isInstallable = false;
       window.dispatchEvent(new CustomEvent('pwa-installed'));

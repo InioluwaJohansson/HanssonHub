@@ -1,6 +1,6 @@
 {
-  "name": "HanssonHub",
-  "short_name": "HanssonHub",
+  "name": "Home Security",
+  "short_name": "Home Security",
   "description": "Smart home security and automation control dashboard",
   "id": "/",
   "start_url": "/",
@@ -100,7 +100,7 @@
       ]
     },
     {
-      "name": "Hansson Chats",
+      "name": "Home Security Chats",
       "short_name": "Chats",
       "description": "Direct family communication and assistant",
       "url": "/",

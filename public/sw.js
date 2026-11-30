@@ -1,5 +1,5 @@
 /**
- * HanssonHub Production Service Worker
+ * Home Security Production Service Worker
  * 
  * Features:
  * - Standalone PWA installability & asset pre-caching
@@ -8,8 +8,8 @@
  * - Zero interference with WebSockets, SignalR, WebRTC, Camera/Microphone streams, and API/Auth endpoints
  */
 
-const CACHE_VERSION = 'hanssonhub-v1';
-const STATIC_CACHE = `hanssonhub-static-${CACHE_VERSION}`;
+const CACHE_VERSION = 'home-security-v1';
+const STATIC_CACHE = `home-security-static-${CACHE_VERSION}`;
 const OFFLINE_URL = '/offline.html';
 
 // Core static assets to precache on install
@@ -145,7 +145,7 @@ self.addEventListener('fetch', (event) => {
           if (offlinePage) {
             return offlinePage;
           }
-          return new Response('HanssonHub is currently offline.', {
+          return new Response('Home Security is currently offline.', {
             status: 503,
             statusText: 'Service Unavailable',
             headers: { 'Content-Type': 'text/plain' }
