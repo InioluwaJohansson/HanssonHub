@@ -70,6 +70,7 @@ interface DeviceCardProps {
   variant?: 'default' | 'summary';
   countdownEndAt?: number;
   canUpdate?: boolean;
+  shakeKey?: number;
 }
 
 const DEFAULT_EMERGENCY_OPTIONS: { id: number; name: string }[] = [
@@ -218,11 +219,60 @@ export function UtilityCountdown({
   );
 }
 
-export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, onStatusChange, onDoorAction, onDelete, onEdit, onClick, onUtilityComponentChange, emergencyOptions, variant = 'default', countdownEndAt, canUpdate = true }: DeviceCardProps) {
+export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, onStatusChange, onDoorAction, onDelete, onEdit, onClick, onUtilityComponentChange, emergencyOptions, variant = 'default', countdownEndAt, canUpdate = true, shakeKey = 0 }: DeviceCardProps) {
   const isActive = device.status === 'on' || device.status === 'unlocked' || device.status === 'active' || device.status === 'open';
   const isLocked = device.status === 'locked' || device.status === 'open-locked';
   const isOpen = device.status === 'open' || device.status === 'open-locked';
   const isSummary = variant === 'summary';
+
+  const [mainShakeNonce, setMainShakeNonce] = React.useState(0);
+  const [lockShakeNonce, setLockShakeNonce] = React.useState(0);
+  const [openShakeNonce, setOpenShakeNonce] = React.useState(0);
+
+  const prevStateRef = React.useRef({
+    status: device.status,
+    isLocked,
+    isOpen,
+    value: device.value,
+    name: device.name,
+    applianceType: device.applianceType,
+    shakeKey,
+  });
+  const lastDirectLockTriggerRef = React.useRef<number>(0);
+  const lastDirectOpenTriggerRef = React.useRef<number>(0);
+
+  React.useEffect(() => {
+    const prev = prevStateRef.current;
+    const now = Date.now();
+    const lockedChanged = prev.isLocked !== isLocked;
+    const openChanged = prev.isOpen !== isOpen;
+    const shakeKeyChanged = prev.shakeKey !== shakeKey && shakeKey > 0;
+    const otherChanged =
+      prev.status !== device.status ||
+      prev.value !== device.value ||
+      prev.name !== device.name ||
+      prev.applianceType !== device.applianceType;
+
+    if (lockedChanged && now - lastDirectLockTriggerRef.current > 400) {
+      setLockShakeNonce(n => n + 1);
+      setMainShakeNonce(n => n + 1);
+    } else if (openChanged && now - lastDirectOpenTriggerRef.current > 400) {
+      setOpenShakeNonce(n => n + 1);
+      setMainShakeNonce(n => n + 1);
+    } else if ((otherChanged && !lockedChanged && !openChanged) || (shakeKeyChanged && now - lastDirectLockTriggerRef.current > 400 && now - lastDirectOpenTriggerRef.current > 400)) {
+      setMainShakeNonce(n => n + 1);
+    }
+
+    prevStateRef.current = {
+      status: device.status,
+      isLocked,
+      isOpen,
+      value: device.value,
+      name: device.name,
+      applianceType: device.applianceType,
+      shakeKey,
+    };
+  }, [device.status, isLocked, isOpen, device.value, device.name, device.applianceType, shakeKey]);
   const utilityTypeNum = Number(device.utilityType || 1);
   const isElectricityUtility =
     device.type === 'utility' &&
@@ -261,6 +311,16 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
     
     if ((action === 'open' || action === 'close') && isLocked) {
       return;
+    }
+
+    if (action === 'lock' || action === 'unlock') {
+      lastDirectLockTriggerRef.current = Date.now();
+      setLockShakeNonce(n => n + 1);
+      setMainShakeNonce(n => n + 1);
+    } else {
+      lastDirectOpenTriggerRef.current = Date.now();
+      setOpenShakeNonce(n => n + 1);
+      setMainShakeNonce(n => n + 1);
     }
 
     if (onDoorAction) {
@@ -315,13 +375,13 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
         }}
       >
         <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-          <div className="flex items-center gap-2">
-            <div className={cn(
-              "rounded-full p-2 transition-colors",
-              isActive ? "bg-primary/10" : "bg-muted"
-            )}>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              key={`main-icon-${mainShakeNonce}`}
+              className={cn("inline-flex items-center justify-center shrink-0", mainShakeNonce > 0 && "animate-subtle-shake")}
+            >
               {getIcon(device)}
-            </div>
+            </span>
             <div className="flex flex-col min-w-0">
               <CardTitle className="text-sm font-medium leading-none truncate">
                 {device.name}
@@ -373,7 +433,12 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                     if (canUpdate) handleDoorAction(isLocked ? 'unlock' : 'lock');
                   }}
                 >
-                  {isLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                  <span
+                    key={`hdr-lock-icon-${lockShakeNonce}`}
+                    className={cn("inline-flex items-center justify-center", lockShakeNonce > 0 && "animate-subtle-shake")}
+                  >
+                    {isLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                  </span>
                 </Button>
               ) : (
                 <Switch 
@@ -437,7 +502,12 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                   onClick={(e) => { e.stopPropagation(); if (canUpdate) handleDoorAction(isLocked ? 'unlock' : 'lock'); }}
                   title={isLocked ? 'Unlock' : 'Lock'}
                 >
-                  {isLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                  <span
+                    key={`btn-lock-icon-${lockShakeNonce}`}
+                    className={cn("inline-flex items-center justify-center", lockShakeNonce > 0 && "animate-subtle-shake")}
+                  >
+                    {isLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                  </span>
                 </Button>
                 <Button 
                   variant="outline" 
@@ -453,11 +523,16 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                   onClick={(e) => { e.stopPropagation(); if (canUpdate) handleDoorAction(isOpen ? 'close' : 'open'); }}
                   title={isOpen ? 'Close' : 'Open'}
                 >
-                  {device.type === 'door' ? (
-                    isOpen ? <DoorOpen className="h-4 w-4" /> : <DoorClosed className="h-4 w-4" />
-                  ) : (
-                    isOpen ? <WindowIcon className="h-4 w-4" /> : <WindowIcon className="h-4 w-4 opacity-40" />
-                  )}
+                  <span
+                    key={`btn-open-icon-${openShakeNonce}`}
+                    className={cn("inline-flex items-center justify-center", openShakeNonce > 0 && "animate-subtle-shake")}
+                  >
+                    {device.type === 'door' ? (
+                      isOpen ? <DoorOpen className="h-4 w-4" /> : <DoorClosed className="h-4 w-4" />
+                    ) : (
+                      isOpen ? <WindowIcon className="h-4 w-4" /> : <WindowIcon className="h-4 w-4 opacity-40" />
+                    )}
+                  </span>
                 </Button>
               </div>
             )}

@@ -149,8 +149,9 @@ export function Sidebar({ activeView, onViewChange, rooms, sections, userProfile
     <motion.div 
       initial={false}
       animate={{ width: isCollapsed ? 80 : 256 }}
+      transition={{ duration: 0.4, ease: "easeInOut" }}
       className={cn(
-        "flex h-full flex-col border-r bg-card/80 backdrop-blur-xl transition-all duration-300 overflow-hidden z-40 shrink-0",
+        "flex h-full flex-col border-r bg-card/80 backdrop-blur-xl transition-colors duration-300 overflow-hidden z-40 shrink-0",
         // On screens under 1024px (tablets, foldables unfolded, cover screen), slide over when expanded
         !isCollapsed && "max-lg:fixed max-lg:inset-y-0 max-lg:left-0 max-lg:shadow-2xl max-lg:z-50 max-lg:w-64"
       )}
@@ -199,6 +200,7 @@ export function Sidebar({ activeView, onViewChange, rooms, sections, userProfile
                       initial={{ height: 0, opacity: 0 }}
                       animate={{ height: "auto", opacity: 1 }}
                       exit={{ height: 0, opacity: 0 }}
+                      transition={{ duration: 0.3, ease: "easeInOut" }}
                       className={cn("overflow-hidden space-y-1", !isCollapsed ? "pl-4" : "flex flex-col items-center py-2")}
                     >
                       {facilityItems.map((item) => (

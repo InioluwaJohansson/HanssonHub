@@ -3,7 +3,12 @@ import { Input as InputPrimitive } from "@base-ui/react/input"
 
 import { cn } from "@/lib/utils"
 
-function Input({ className, type, ...props }: React.ComponentProps<"input">) {
+function Input({
+  className,
+  underlineClassName,
+  type,
+  ...props
+}: React.ComponentProps<"input"> & { underlineClassName?: string }) {
   return (
     <div className="relative w-full group">
       <InputPrimitive
@@ -21,7 +26,8 @@ function Input({ className, type, ...props }: React.ComponentProps<"input">) {
       />
       <div className={cn(
         "absolute bottom-0 left-0 h-[2px] w-0 bg-primary transition-all duration-500 ease-in-out group-focus-within:w-full",
-        "peer-valid:peer-[:not(:placeholder-shown)]:w-full peer-valid:peer-[:not(:placeholder-shown)]:bg-emerald-500"
+        "peer-valid:peer-[:not(:placeholder-shown)]:w-full peer-valid:peer-[:not(:placeholder-shown)]:bg-emerald-500",
+        underlineClassName
       )} />
     </div>
   )

@@ -3654,6 +3654,29 @@ export default function App() {
 
   // Add Room State
   const [actions, setActions] = React.useState<GetActionDto[]>([]);
+  const [shakingItems, setShakingItems] = React.useState<Record<string, number>>({});
+  const lastShakenAtRef = React.useRef<Record<string, number>>({});
+  const triggerItemShake = React.useCallback((keys: string | string[], force: boolean = true) => {
+    const list = (Array.isArray(keys) ? keys : [keys]).filter(Boolean);
+    if (list.length === 0) return;
+    const now = Date.now();
+    const toShake: string[] = [];
+    list.forEach(k => {
+      const last = lastShakenAtRef.current[k] || 0;
+      if (force || now - last > 600) {
+        lastShakenAtRef.current[k] = now;
+        toShake.push(k);
+      }
+    });
+    if (toShake.length === 0) return;
+    setShakingItems(prev => {
+      const next = { ...prev };
+      toShake.forEach(k => {
+        next[k] = (next[k] || 0) + 1;
+      });
+      return next;
+    });
+  }, []);
   const [selectedAction, setSelectedAction] = React.useState<GetActionDto | null>(null);
   const [isViewActionOpen, setIsViewActionOpen] = React.useState(false);
   const [isEditActionOpen, setIsEditActionOpen] = React.useState(false);
@@ -7692,6 +7715,9 @@ export default function App() {
         }
 
         // update
+        if (prev.some(d => d.id === targetId)) {
+          triggerItemShake(targetId, false);
+        }
         return prev.map(d => {
           if (d.id !== targetId) return d;
           return mapToDevice(data, d);
@@ -7848,6 +7874,9 @@ export default function App() {
     });
     hs.on("RoomUpdated", (data) => {
       const dataId = data.id ?? data.Id;
+      if (dataId !== undefined && dataId !== null) {
+        triggerItemShake(`room-${dataId}`, false);
+      }
       setRooms(prev => prev.map(r => (r.id !== undefined && r.id !== null && dataId !== undefined && dataId !== null) && r.id.toString() === dataId.toString() ? { 
         ...r, 
         ...data, 
@@ -7876,7 +7905,13 @@ export default function App() {
       if (dataId !== undefined && dataId !== null && prev.some(s => s.id.toString() === dataId.toString())) return prev;
       return [...prev, mapSection(data)];
     }));
-    hs.on("SectionUpdated", (data) => setSections(prev => prev.map(s => s.id.toString() === (data.sectionId ?? data.id ?? data.Id ?? '').toString() ? { ...s, ...mapSection(data) } : s)));
+    hs.on("SectionUpdated", (data) => {
+      const secKey = data.sectionId ?? data.id ?? data.Id;
+      if (secKey !== undefined && secKey !== null) {
+        triggerItemShake([`section-${secKey}`, data.id !== undefined ? `section-${data.id}` : ''], false);
+      }
+      setSections(prev => prev.map(s => s.id.toString() === (secKey ?? '').toString() ? { ...s, ...mapSection(data) } : s));
+    });
     hs.on("SectionDeleted", (id) => {
       const deletedId = typeof id === 'object' ? (id.sectionId ?? id.id ?? id.Id) : id;
       setSections(prev => prev.filter(s => s.id.toString() !== (deletedId ?? '').toString()));
@@ -7901,12 +7936,19 @@ export default function App() {
         }
       });
     });
-    hs.on("ExternalUpdated", (data) => setExternals(prev => prev.map(e => (e.id !== undefined && e.id !== null && (data.id ?? data.Id) !== undefined && (data.id ?? data.Id) !== null) && e.id.toString() === (data.id ?? data.Id).toString() ? { ...e, ...data } : e)));
+    hs.on("ExternalUpdated", (data) => {
+      const extId = data.id ?? data.Id;
+      if (extId !== undefined && extId !== null) {
+        triggerItemShake(`external-${extId}`, false);
+      }
+      setExternals(prev => prev.map(e => (e.id !== undefined && e.id !== null && extId !== undefined && extId !== null) && e.id.toString() === extId.toString() ? { ...e, ...data } : e));
+    });
     hs.on("ExternalsUpdated", (data) => {
       const items = Array.isArray(data) ? data : [data];
       items.forEach(item => {
         const dataId = getProp(item, 'id');
         if (dataId !== undefined && dataId !== null) {
+          triggerItemShake(`external-${dataId}`, false);
           setExternals(prev => prev.map(x => {
             if (x.id.toString() !== dataId.toString()) return x;
             const merged = { ...x };
@@ -7979,8 +8021,13 @@ export default function App() {
         personId: data.personId ?? data.PersonId
       }];
     }));
-    hs.on("ActionUpdated", (data) => setActions(prev => {
-      const dataId = data.id ?? data.Id ?? data.actionId ?? data.ActionId;
+    hs.on("ActionUpdated", (data) => {
+      const actKey = data.id ?? data.Id ?? data.actionId ?? data.ActionId;
+      if (actKey !== undefined && actKey !== null) {
+        triggerItemShake(`action-${actKey}`, false);
+      }
+      setActions(prev => {
+      const dataId = actKey;
       const isPriv = !!(data.isPrivate ?? data.IsPrivate);
       const actionPersonId = data.personId ?? data.PersonId ?? data.createdBy ?? data.CreatedBy;
       const currentUserId = userProfileRef.current?.id ?? userProfileRef.current?.getUserDto?.personId;
@@ -8015,11 +8062,13 @@ export default function App() {
         }
         return a;
       });
-    }));
+      });
+    });
     hs.on("ActionActivationChanged", (data) => {
       const actId = data.actionId ?? data.ActionId ?? data.id ?? data.Id;
       const isActive = data.isActive ?? data.IsActive ?? data.actionActive ?? data.ActionActive;
       if (actId !== undefined && actId !== null) {
+        triggerItemShake(`action-${actId}`, false);
         setActions(prev => prev.map(a => a.id.toString() === actId.toString() ? { ...a, actionActive: !!isActive } : a));
       }
     });
@@ -10513,6 +10562,7 @@ export default function App() {
         const prevExternals = [...externals];
 
         // Optimistic update
+        triggerItemShake(d.id, true);
         setDevices(prev => prev.map(dev => dev.id === d.id ? { 
           ...dev, 
           status: newStatus as any,
@@ -10761,6 +10811,7 @@ export default function App() {
           const failedCount = results.length - succeededIds.length;
           if (succeededIds.length > 0) {
             setActions(prev => prev.map(a => succeededIds.includes(a.id) ? { ...a, actionActive: false } : a));
+            triggerItemShake(succeededIds.map(id => `action-${id}`), true);
             addLogEntry('Automation', `Deactivated ${succeededIds.length} action(s)`);
             toast.success(`Deactivated ${succeededIds.length} ${succeededIds.length === 1 ? 'action' : 'actions'}`, {
               icon: getNotificationIcon('action', { isActive: false })
@@ -10807,6 +10858,7 @@ export default function App() {
                 ? { ...d, status: 'inactive' }
                 : d
             ));
+            triggerItemShake(succeededRawIds.map(id => `external-${id}`), true);
             addLogEntry('Hardware Security', `Disabled ${succeededRawIds.length} external(s)`);
             toast.success(`Disabled ${succeededRawIds.length} ${succeededRawIds.length === 1 ? 'external' : 'externals'}`, {
               icon: getNotificationIcon('external', { isActive: false })
@@ -10912,6 +10964,7 @@ export default function App() {
             setDevices(prev => prev.map(dev => succeededDevIds.includes(dev.id) ? { ...dev, status: 'locked' } : dev));
           }
 
+          triggerItemShake(succeededDevIds, true);
           const pluralLabel = `${kind}${succeeded.length === 1 ? '' : 's'}`;
           const verb = (kind === 'door' || kind === 'window') ? 'Locked' : 'Turned off';
           addLogEntry('Facility Control', `${verb} ${succeeded.length} ${pluralLabel}`);
@@ -11191,6 +11244,7 @@ export default function App() {
         }
         return { ...dev, status: newStatus as any };
       }));
+      triggerItemShake(d.id, true);
     };
 
     if (
@@ -11215,6 +11269,7 @@ export default function App() {
   const handleStatusChange = (id: string, status: string) => {
     let d = devices.find(x => x.id === id || x.id.split('-')[1] === id);
     if (!d) return;
+    triggerItemShake(d.id, true);
     setDevices(prev => prev.map(dev => 
       dev.id === d.id ? { ...dev, status } : dev
     ));
@@ -11264,6 +11319,7 @@ export default function App() {
             sectionId: resolveSectionId(lightDto?.sectionId, sections)
           })
         }).then(() => {
+          triggerItemShake(matchedId, true);
           const finalLevel = d.value ?? value;
           toast.success(
             currentIsActive
@@ -11971,6 +12027,7 @@ export default function App() {
             ...(doorTypeName ? { doorType: doorTypeName, doorTypeId: resolvedDoorTypeIdVal, minimumAccessLevel: resolvedDoorMinAccessVal } : {})
           };
           setDevices(prev => prev.map(d => d.id === editingDevice.id ? { ...d, ...processedEditingDevice } as Device : d));
+          triggerItemShake(editingDevice.id, true);
           
           if (editingDevice.type === 'door') {
             setDoors(prev => prev.map(d => d.id.toString() === rawId ? {
@@ -12104,6 +12161,7 @@ export default function App() {
           const updatedRoomIcon = editingRoom.icon;
           setRooms((prev: any) => prev.map((r: any) => r.id === editingRoom.id ? { ...r, ...editingRoom } as Room : r));
           setUserRooms((prev: any) => prev.map((r: any) => r.id === editingRoom.id ? { ...r, ...editingRoom } as Room : r));
+          triggerItemShake(`room-${editingRoom.id}`, true);
           setIsEditRoomOpen(false);
           setEditingRoom(null);
           toast.success(`${updatedRoomName} updated`, {
@@ -14387,7 +14445,12 @@ export default function App() {
                       </div>
                       <div className="relative z-10 space-y-4">
                         <div className="h-12 w-12 rounded-2xl bg-primary/10 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
-                          <RoomIcon className="h-6 w-6" />
+                          <span
+                            key={`user-room-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
+                            className={cn("inline-flex", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                          >
+                            <RoomIcon className="h-6 w-6" />
+                          </span>
                         </div>
                         <div>
                           <h3 className="font-bold text-lg text-slate-900 dark:text-zinc-100">{room.name}</h3>
@@ -14579,6 +14642,7 @@ export default function App() {
                         onValueChange={handleValueChange}
                         onValueChangeEnd={handleValueChangeEnd}
                         canUpdate={canControlFacilityItem(device)}
+                        shakeKey={shakingItems[device.id]}
                       />
                     ))}
                   </div>
@@ -14604,6 +14668,7 @@ export default function App() {
                         onValueChange={handleValueChange}
                         onValueChangeEnd={handleValueChangeEnd}
                         canUpdate={canControlFacilityItem(device)}
+                        shakeKey={shakingItems[device.id]}
                       />
                     ))}
                   </div>
@@ -14629,6 +14694,7 @@ export default function App() {
                         onValueChange={handleValueChange}
                         onValueChangeEnd={handleValueChangeEnd}
                         canUpdate={canControlFacilityItem(device)}
+                        shakeKey={shakingItems[device.id]}
                       />
                     ))}
                   </div>
@@ -14658,6 +14724,7 @@ export default function App() {
                         emergencyOptions={getUtilityComponentsForType(UtilityType.Emergency, appNamesDetailList)}
                         countdownEndAt={utilityCountdownEnds[device.id]?.endAt}
                         canUpdate={canUpdateUtilityDevice(device)}
+                        shakeKey={shakingItems[device.id]}
                       />
                     ))}
                   </div>
@@ -14684,6 +14751,7 @@ export default function App() {
                         onValueChangeEnd={handleValueChangeEnd}
                         onClick={handleDeviceClick}
                         canUpdate={canControlFacilityItem(device)}
+                        shakeKey={shakingItems[device.id]}
                       />
                     ))}
                   </div>
@@ -14711,6 +14779,7 @@ export default function App() {
                         onValueChange={handleValueChange}
                         onValueChangeEnd={handleValueChangeEnd}
                         canUpdate={canControlFacilityItem(device)}
+                        shakeKey={shakingItems[device.id]}
                       />
                     ))}
                   </div>
@@ -14739,6 +14808,7 @@ export default function App() {
                         onValueChangeEnd={handleValueChangeEnd}
                     onClick={handleDeviceClick}
                     canUpdate={canControlFacilityItem(device)}
+                    shakeKey={shakingItems[device.id]}
                   />
                 ))}
               </div>
@@ -14825,7 +14895,12 @@ export default function App() {
                     </div>
                     <div className="relative z-10 space-y-4">
                       <div className="h-12 w-12 rounded-2xl bg-primary/10 flex items-center justify-center text-primary">
-                        <Icon className="h-6 w-6" />
+                        <span
+                          key={`room-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
+                          className={cn("inline-flex", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        >
+                          <Icon className="h-6 w-6" />
+                        </span>
                       </div>
                       <div>
                         <h3 className="text-xl font-bold">{room.name}</h3>
@@ -14937,11 +15012,13 @@ export default function App() {
                   <div className="flex flex-col relative z-10 gap-2">
                     <div className="flex items-center justify-between w-full">
                       <div className="flex items-center gap-2">
-                        <Play className="h-5 w-5 text-primary shrink-0" />
+                        <span
+                          key={`action-icon-${action.id}-${shakingItems[`action-${action.id}`] || 0}`}
+                          className={cn("inline-flex shrink-0", (shakingItems[`action-${action.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        >
+                          <Play className="h-5 w-5 text-primary shrink-0" />
+                        </span>
                         <h3 className="text-xl font-bold tracking-tight">{action.actionName}</h3>
-                        <Badge variant={action.actionActive ? "default" : "secondary"} className="text-[10px] h-4">
-                          {action.actionActive ? "Active" : "Disabled"}
-                        </Badge>
                       </div>
                       <div className="flex gap-1 shrink-0">
                         <Button 
@@ -14955,6 +15032,7 @@ export default function App() {
                             e.stopPropagation();
                             const originalActive = action.actionActive;
                             // Optimistic update
+                            triggerItemShake(`action-${action.id}`, true);
                             setActions(prev => prev.map(a => a.id === action.id ? { ...a, actionActive: !a.actionActive } : a));
                             try {
                               await apiFetch(`/Action/ActivateDeactivateAction?id=${action.id}`, {
@@ -15277,7 +15355,12 @@ export default function App() {
                   <div className="flex items-start justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <Radio className={cn("h-5 w-5 shrink-0 transition-colors", isExternalTriggered(ext) ? "text-destructive" : ext.isActive ? "text-primary" : "text-muted-foreground")} />
+                        <span
+                          key={`external-icon-${ext.id}-${shakingItems[`external-${ext.id}`] || 0}`}
+                          className={cn("inline-flex shrink-0", (shakingItems[`external-${ext.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        >
+                          <Radio className={cn("h-5 w-5 shrink-0 transition-colors", isExternalTriggered(ext) ? "text-destructive" : ext.isActive ? "text-primary" : "text-muted-foreground")} />
+                        </span>
                         <h3 className="font-bold text-lg">{ext.externalName}</h3>
                       </div>
                       <div className="flex items-center gap-2 mt-0.5">
@@ -15314,6 +15397,7 @@ export default function App() {
                                 };
                                 await apiFetch('/External/UpdateExternal', { method: 'PUT', body: JSON.stringify(dto) });
                                 setExternals(prev => prev.map(e => e.id === ext.id ? { ...e, isActive: checked } : e));
+                                triggerItemShake(`external-${ext.id}`, true);
                                 addLogEntry('Hardware Security', `${ext.externalName} functional state set to ${checked ? 'enabled' : 'disabled'}`);
                                 toast.success(`${ext.externalName} is ${checked ? 'Active' : 'Disabled'}`, {
                                   icon: getNotificationIcon('external', { isActive: checked })
@@ -15442,7 +15526,12 @@ export default function App() {
                 return (
                   <div key={section.id} className="space-y-4 group relative">
                     <div className="flex items-center gap-2 border-b pb-2">
-                      <LayoutGrid className="h-5 w-5 text-primary" />
+                      <span
+                        key={`section-icon-${section.id}-${shakingItems[`section-${section.id}`] || shakingItems[`section-${section.dbId}`] || 0}`}
+                        className={cn("inline-flex shrink-0", ((shakingItems[`section-${section.id}`] || shakingItems[`section-${section.dbId}`] || 0) > 0) && "animate-subtle-shake")}
+                      >
+                        <LayoutGrid className="h-5 w-5 text-primary" />
+                      </span>
                       <h2 className="text-xl font-bold">{section.name}</h2>
                       <Badge variant="secondary" className="ml-2 uppercase text-[10px] tracking-wider">
                         {section.type || 'general'}
@@ -15475,9 +15564,12 @@ export default function App() {
                               onClick={() => setActiveView(`room-${room.id}`)}
                             >
                               <CardContent className="flex items-center gap-3 p-3">
-                                <div className="rounded-lg bg-muted p-2">
+                                <span
+                                  key={`sec-room-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
+                                  className={cn("inline-flex shrink-0", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                                >
                                   {iconMap[room.icon] ? React.createElement(iconMap[room.icon], { className: "h-4 w-4" }) : <Sofa className="h-4 w-4" />}
-                                </div>
+                                </span>
                                 <span className="text-sm font-medium">{room.name}</span>
                               </CardContent>
                             </Card>
@@ -15506,6 +15598,7 @@ export default function App() {
                               emergencyOptions={getUtilityComponentsForType(UtilityType.Emergency, appNamesDetailList)}
                               countdownEndAt={utilityCountdownEnds[device.id]?.endAt}
                               canUpdate={canControlFacilityItem(device)}
+                              shakeKey={shakingItems[device.id]}
                             />
                           ))}
                           {sectionDevices.length === 0 && (
@@ -15584,7 +15677,12 @@ export default function App() {
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
                       <div className="absolute bottom-4 left-4 flex items-center gap-2 text-white">
-                        <Icon className="h-5 w-5" />
+                        <span
+                          key={`allroom-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
+                          className={cn("inline-flex", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        >
+                          <Icon className="h-5 w-5" />
+                        </span>
                         <span className="font-bold">{room.name}</span>
                       </div>
                     </div>
@@ -15652,7 +15750,12 @@ export default function App() {
                   <ChevronLeft className="h-5 w-5" />
                 </Button>
                 <div className="h-4 w-px bg-border mx-1 shrink-0" />
-                <TitleIcon className="h-8 w-8 text-primary shrink-0" />
+                <span
+                  key={`view-title-icon-${isRoom ? roomId : facilityType}-${isRoom ? (shakingItems[`room-${roomId}`] || 0) : 0}`}
+                  className={cn("inline-flex shrink-0", isRoom && (shakingItems[`room-${roomId}`] || 0) > 0 && "animate-subtle-shake")}
+                >
+                  <TitleIcon className="h-8 w-8 text-primary shrink-0" />
+                </span>
                 <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
               </div>
               <p className="text-slate-500 dark:text-zinc-400">Manage all {title?.toLowerCase()} in your home.</p>
@@ -15893,6 +15996,7 @@ export default function App() {
                                 emergencyOptions={getUtilityComponentsForType(UtilityType.Emergency, appNamesDetailList)}
                                 countdownEndAt={utilityCountdownEnds[device.id]?.endAt}
                                 canUpdate={canUpdateUtilityDevice(device)}
+                                shakeKey={shakingItems[device.id]}
                               />
                             ))}
                           </div>
@@ -15938,6 +16042,7 @@ export default function App() {
                           emergencyOptions={getUtilityComponentsForType(UtilityType.Emergency, appNamesDetailList)}
                           countdownEndAt={utilityCountdownEnds[device.id]?.endAt}
                           canUpdate={canUpdateUtilityDevice(device)}
+                          shakeKey={shakingItems[device.id]}
                         />
                       ))}
                     </div>
@@ -15969,6 +16074,7 @@ export default function App() {
                   onEdit={handleEditDevice}
                   onClick={handleDeviceClick}
                   canUpdate={canControlFacilityItem(device)}
+                  shakeKey={shakingItems[device.id]}
                 />
               ))}
             </div>
@@ -18312,6 +18418,7 @@ export default function App() {
                     
                     await apiFetch(url, { method: 'PUT' });
                     setSections((prev: any) => prev.map((s: any) => s.id.toString() === editingSection.id.toString() ? mapSection({ ...s, name: editingSection.name!, isHidden: editingSection.isHidden }) : s));
+                    triggerItemShake([`section-${editingSection.id}`, idVal ? `section-${idVal}` : ''], true);
                     setIsEditSectionOpen(false);
                     toast.success(`${editingSection.name} updated`, {
                       icon: getNotificationIcon('section')
@@ -21715,7 +21822,15 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <Radio className="h-5 w-5 text-primary" />
+              <span
+                key={`modal-ext-${selectedExternal?.id}-${selectedExternal?.id ? (shakingItems[`external-${selectedExternal.id}`] || 0) : 0}`}
+                className={cn(
+                  "inline-flex shrink-0",
+                  selectedExternal?.id && (shakingItems[`external-${selectedExternal.id}`] || 0) > 0 && "animate-subtle-shake"
+                )}
+              >
+                <Radio className="h-5 w-5 text-primary" />
+              </span>
               View {selectedExternal?.externalName || 'External'}
             </DialogTitle>
             <DialogDescription>
@@ -21969,6 +22084,7 @@ export default function App() {
                     room: externalForm.room,
                     section: externalForm.section
                   } : item));
+                  triggerItemShake(`external-${externalForm.id}`, true);
                   setIsEditExternalOpen(false);
                   toast.success(`${externalForm.externalName} updated`, {
                     icon: getNotificationIcon('external', { isActive: externalForm.isActive !== false })
@@ -22014,7 +22130,15 @@ export default function App() {
                 <div className="flex items-center justify-between p-5 border-b bg-muted/30 shrink-0">
                   <div className="flex items-center gap-3">
                     <div className="p-2 bg-primary/10 rounded-lg text-primary">
-                      <Camera className="h-5 w-5" />
+                      <span
+                        key={`modal-cam-${selectedCamera?.id}-${selectedCamera?.id ? (shakingItems[selectedCamera.id] || 0) : 0}`}
+                        className={cn(
+                          "inline-flex shrink-0",
+                          selectedCamera?.id && (shakingItems[selectedCamera.id] || 0) > 0 && "animate-subtle-shake"
+                        )}
+                      >
+                        <Camera className="h-5 w-5" />
+                      </span>
                     </div>
                     <div>
                       <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
@@ -22412,7 +22536,15 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <Power className="h-5 w-5 text-primary" />
+              <span
+                key={`modal-app-${selectedAppliance?.id}-${selectedAppliance?.id ? (shakingItems[selectedAppliance.id] || 0) : 0}`}
+                className={cn(
+                  "inline-flex shrink-0",
+                  selectedAppliance?.id && (shakingItems[selectedAppliance.id] || 0) > 0 && "animate-subtle-shake"
+                )}
+              >
+                <Power className="h-5 w-5 text-primary" />
+              </span>
               View {selectedAppliance?.name || 'Appliance'}
             </DialogTitle>
             <DialogDescription>
@@ -22580,7 +22712,15 @@ export default function App() {
               <>
                 <DialogHeader className="mb-0 pr-24 shrink-0">
                   <DialogTitle className="flex items-center gap-2 flex-wrap">
-                    <HeaderIcon className="h-5 w-5 text-primary" />
+                    <span
+                      key={`modal-util-${selectedUtility?.id}-${selectedUtility?.id ? (shakingItems[selectedUtility.id] || 0) : 0}`}
+                      className={cn(
+                        "inline-flex shrink-0",
+                        selectedUtility?.id && (shakingItems[selectedUtility.id] || 0) > 0 && "animate-subtle-shake"
+                      )}
+                    >
+                      <HeaderIcon className="h-5 w-5 text-primary" />
+                    </span>
                     <span>View {liveName}</span>
                   </DialogTitle>
                   <DialogDescription>
@@ -22823,7 +22963,15 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <Lock className="h-5 w-5 text-primary" />
+              <span
+                key={`modal-door-${selectedDoor?.id}-${selectedDoor?.id ? (shakingItems[selectedDoor.id] || 0) : 0}`}
+                className={cn(
+                  "inline-flex shrink-0",
+                  selectedDoor?.id && (shakingItems[selectedDoor.id] || 0) > 0 && "animate-subtle-shake"
+                )}
+              >
+                <Lock className="h-5 w-5 text-primary" />
+              </span>
               View {selectedDoor?.name || 'Door'}
             </DialogTitle>
             <DialogDescription>
@@ -22953,7 +23101,15 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <Lightbulb className="h-5 w-5 text-primary" />
+              <span
+                key={`modal-light-${selectedLight?.id}-${selectedLight?.id ? (shakingItems[selectedLight.id] || 0) : 0}`}
+                className={cn(
+                  "inline-flex shrink-0",
+                  selectedLight?.id && (shakingItems[selectedLight.id] || 0) > 0 && "animate-subtle-shake"
+                )}
+              >
+                <Lightbulb className="h-5 w-5 text-primary" />
+              </span>
               View {selectedLight?.name || 'Light'}
             </DialogTitle>
             <DialogDescription>
@@ -23087,7 +23243,15 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <LayoutGrid className="h-5 w-5 text-primary" />
+              <span
+                key={`modal-sec-${viewingSection?.id}-${viewingSection?.id ? (shakingItems[`section-${viewingSection.id}`] || 0) : 0}`}
+                className={cn(
+                  "inline-flex shrink-0",
+                  viewingSection?.id && (shakingItems[`section-${viewingSection.id}`] || 0) > 0 && "animate-subtle-shake"
+                )}
+              >
+                <LayoutGrid className="h-5 w-5 text-primary" />
+              </span>
               View {viewingSection?.name || 'Section'}
             </DialogTitle>
             <DialogDescription>
@@ -23198,7 +23362,15 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <WindowIcon className="h-5 w-5 text-primary" />
+              <span
+                key={`modal-win-${selectedWindow?.id}-${selectedWindow?.id ? (shakingItems[selectedWindow.id] || 0) : 0}`}
+                className={cn(
+                  "inline-flex shrink-0",
+                  selectedWindow?.id && (shakingItems[selectedWindow.id] || 0) > 0 && "animate-subtle-shake"
+                )}
+              >
+                <WindowIcon className="h-5 w-5 text-primary" />
+              </span>
               View {selectedWindow?.name || 'Window'}
             </DialogTitle>
             <DialogDescription>
@@ -23340,7 +23512,15 @@ export default function App() {
           <DialogHeader className="mb-0 pr-40">
             <div className="space-y-1">
               <DialogTitle className="text-xl font-bold tracking-tight leading-tight flex items-center gap-2 text-foreground">
-                <Play className="h-6 w-6 text-primary shrink-0" />
+                <span
+                  key={`modal-act-${selectedAction?.id}-${selectedAction?.id ? (shakingItems[`action-${selectedAction.id}`] || 0) : 0}`}
+                  className={cn(
+                    "inline-flex shrink-0",
+                    selectedAction?.id && (shakingItems[`action-${selectedAction.id}`] || 0) > 0 && "animate-subtle-shake"
+                  )}
+                >
+                  <Play className="h-6 w-6 text-primary shrink-0" />
+                </span>
                 {selectedAction?.actionName}
               </DialogTitle>
               <DialogDescription className="text-muted-foreground font-medium flex items-center gap-2 flex-wrap leading-none mt-1">
@@ -23480,6 +23660,7 @@ export default function App() {
                                 const updatedAction = { ...selectedAction, getActionStepDtos: updatedSteps };
                                 setActions(prev => prev.map(a => a.id === selectedAction.id ? updatedAction : a));
                                 setSelectedAction(updatedAction);
+                                triggerItemShake(`action-${selectedAction.id}`, true);
                                 toast.success(`${selectedAction.actionName} step deleted`, {
                                   icon: getNotificationIcon('action')
                                 });
@@ -23781,6 +23962,7 @@ export default function App() {
                       };
                       setActions(prev => prev.map(a => a.id === selectedAction.id ? updatedAction : a));
                       setSelectedAction(updatedAction);
+                      triggerItemShake(`action-${selectedAction.id}`, true);
                       setIsEditActionOpen(false);
                       setActionForm({ actionName: '', description: '', isPrivate: false, isRecurring: false, time: '00:00:00' });
                       toast.success(`${updatedAction.actionName} updated`, {
@@ -23997,6 +24179,7 @@ export default function App() {
                       const updatedAction = { ...selectedAction, getActionStepDtos: [...(selectedAction.getActionStepDtos || []), newStep] };
                       setActions(prev => prev.map(a => a.id === selectedAction.id ? updatedAction : a));
                       setSelectedAction(updatedAction);
+                      triggerItemShake(`action-${selectedAction.id}`, true);
                       setIsAddActionStepOpen(false);
                       toast.success(`${selectedAction.actionName} step created`, {
                         icon: getNotificationIcon('action')
@@ -24211,6 +24394,7 @@ export default function App() {
                       const updatedAction = { ...selectedAction, getActionStepDtos: updatedSteps };
                       setActions(prev => prev.map(a => a.id === selectedAction.id ? updatedAction : a));
                       setSelectedAction(updatedAction);
+                      triggerItemShake(`action-${selectedAction.id}`, true);
                       setIsEditActionStepOpen(false);
                       toast.success(`${selectedAction.actionName} step updated`, {
                         icon: getNotificationIcon('action')
@@ -29004,7 +29188,14 @@ export default function App() {
               isLightModalOpen ||
               isViewWindowOpen ||
               isViewExternalOpen ||
-              isViewSectionOpen;
+              isViewSectionOpen ||
+              isViewActionOpen ||
+              isHardwareDetailOpen ||
+              isEditHardwareOpen ||
+              isEditActionOpen ||
+              isEditDeviceOpen ||
+              isEditExternalOpen ||
+              isEditSectionOpen;
             if (hasDetailModalOpen) return;
             setIsGlobalSearchOpen(false);
             setGlobalSearchQuery('');
@@ -29017,40 +29208,6 @@ export default function App() {
           overlayClassName="z-40"
           className="z-40 w-[80vw] max-w-[80vw] sm:max-w-[80vw] h-[78vh] max-h-[78vh] p-0 gap-0 flex flex-col overflow-hidden bg-card text-foreground border shadow-2xl"
         >
-          <DialogHeader className="m-0 px-6 pt-5 pb-4 border-b bg-card shrink-0">
-            <DialogTitle className="flex items-center gap-2 text-base font-bold">
-              <Search className="h-4 w-4 text-primary" />
-              Global Search
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              Search across devices, rooms, and sections simultaneously.
-            </DialogDescription>
-            <div className="mt-3 w-full max-w-[60%] bg-card">
-              <div className="flex items-center w-full h-10 border-0 border-b-2 border-border rounded-none bg-card px-1 focus-within:border-b-primary transition-colors">
-                <Search className="h-4 w-4 text-muted-foreground shrink-0 mr-2.5 pointer-events-none" />
-                <input
-                  type="text"
-                  autoFocus
-                  autoComplete="off"
-                  placeholder="Search facilities, devices, rooms, sections..."
-                  className="w-full h-full bg-card text-sm text-foreground placeholder:text-muted-foreground outline-none border-0"
-                  value={globalSearchQuery}
-                  onChange={(e) => setGlobalSearchQuery(e.target.value)}
-                />
-                {globalSearchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setGlobalSearchQuery('')}
-                    aria-label="Clear search"
-                    className="ml-2 rounded-full p-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer shrink-0"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          </DialogHeader>
-
           {(() => {
             const q = globalSearchQuery.trim().toLowerCase();
 
@@ -29170,7 +29327,7 @@ export default function App() {
               if (typeKey === 'door' || typeKey === 'window') {
                 if (st === 'open' || st === 'open-locked') {
                   return {
-                    text: st === 'open-locked' ? 'Open' : 'Open',
+                    text: 'Open',
                     className: 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
                   };
                 }
@@ -29263,7 +29420,12 @@ export default function App() {
               const parentSec = (sections || []).find(
                 s => s.id?.toString() === secId?.toString() || s.dbId?.toString() === secId?.toString()
               );
-              const searchable = [room.name, parentSec?.name || (!isNumericIdStr(room.section) ? room.section : '')]
+              const searchable = [
+                'room',
+                'rooms',
+                room.name,
+                parentSec?.name || (!isNumericIdStr(room.section) ? room.section : ''),
+              ]
                 .filter(Boolean)
                 .join(' ')
                 .toLowerCase();
@@ -29272,12 +29434,53 @@ export default function App() {
 
             const matchedSections = (sections || []).filter(section => {
               if (!q) return true;
-              const searchable = [section.name, section.type]
+              const searchable = [
+                'section',
+                'sections',
+                section.name,
+                isOwner ? (section.isHidden ? 'hidden' : 'visible') : '',
+              ]
                 .filter(Boolean)
                 .join(' ')
                 .toLowerCase();
               return searchable.includes(q);
             });
+
+            const matchedActions = canSeeActions
+              ? (actions || []).filter(action => {
+                  if (!q) return true;
+                  const searchable = [
+                    'action',
+                    'actions',
+                    action.actionName,
+                    action.actionDescription,
+                    action.actionActive ? 'active' : 'inactive disabled',
+                    action.isPrivate ? 'private' : 'public',
+                    action.isRecurring ? 'recurring daily' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                  return searchable.includes(q);
+                })
+              : [];
+
+            const matchedHardwares = isOwner
+              ? (hardwares || []).filter(hw => {
+                  if (!q) return true;
+                  const searchable = [
+                    'hardware',
+                    'hardwares',
+                    hw.hardwareName,
+                    hw.hardwareId,
+                    hw.isActive ? 'active online' : 'inactive offline',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                  return searchable.includes(q);
+                })
+              : [];
 
             type GlobalSearchEntry = {
               id: string;
@@ -29374,6 +29577,69 @@ export default function App() {
               });
             });
 
+            if (matchedActions.length > 0) {
+              groupsMap.set('Actions', {
+                key: 'facility-actions',
+                label: 'Actions',
+                icon: <Play className="h-4 w-4 text-primary" />,
+                items: matchedActions.map(action => {
+                  const stepCount = action.getActionStepDtos?.length || 0;
+                  const subtitleParts = [
+                    'Action',
+                    `${stepCount} ${stepCount === 1 ? 'Step' : 'Steps'}`,
+                    action.isPrivate ? 'Private' : '',
+                  ].filter(Boolean);
+                  return {
+                    id: `action-${action.id}`,
+                    name: action.actionName,
+                    subtitle: subtitleParts.join(' • '),
+                    badgeText: action.actionActive ? 'Active' : 'Inactive',
+                    badgeClassName: action.actionActive
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                      : 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                    icon: getNotificationIcon('action', { isActive: action.actionActive }),
+                    onSelect: () => {
+                      setSelectedAction(action);
+                      setIsViewActionOpen(true);
+                    },
+                  };
+                }),
+              });
+            }
+
+            if (matchedHardwares.length > 0) {
+              groupsMap.set('Hardware', {
+                key: 'facility-hardware',
+                label: 'Hardware',
+                icon: <Cpu className="h-4 w-4 text-primary" />,
+                items: matchedHardwares.map(hw => {
+                  const resolvedHwUtilities = resolveHardwareUtilities(hw, appNamesDetailList, utilities);
+                  const hwDeviceCount =
+                    (hw.applianceIdNames?.length || 0) +
+                    (hw.cameraIdNames?.length || 0) +
+                    (hw.lightIdNames?.length || 0) +
+                    (hw.windowIdNames?.length || 0) +
+                    (hw.doorIdNames?.length || 0) +
+                    (hw.externalIdNames?.length || 0) +
+                    resolvedHwUtilities.length;
+                  return {
+                    id: `hardware-${hw.id}`,
+                    name: hw.hardwareName,
+                    subtitle: `Hardware • ${hwDeviceCount} ${hwDeviceCount === 1 ? 'Device' : 'Devices'}`,
+                    badgeText: hw.isActive ? 'Active' : 'Inactive',
+                    badgeClassName: hw.isActive
+                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                      : 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                    icon: getNotificationIcon('hardware', { isActive: hw.isActive }),
+                    onSelect: () => {
+                      setSelectedHardware(hw);
+                      setIsHardwareDetailOpen(true);
+                    },
+                  };
+                }),
+              });
+            }
+
             if (matchedRooms.length > 0) {
               groupsMap.set('Rooms', {
                 key: 'facility-rooms',
@@ -29418,8 +29684,12 @@ export default function App() {
                     id: `section-${section.id}`,
                     name: section.name,
                     subtitle: `Section • ${secRooms.length} ${secRooms.length === 1 ? 'Room' : 'Rooms'} • ${secDirectDevices.length} ${secDirectDevices.length === 1 ? 'Device' : 'Devices'}`,
-                    badgeText: toCamelLabel(section.type || 'general'),
-                    badgeClassName: getFacilityTypeBadgeColor('section'),
+                    badgeText: isOwner ? (section.isHidden ? 'Hidden' : 'Visible') : undefined,
+                    badgeClassName: isOwner
+                      ? section.isHidden
+                        ? 'bg-slate-500/15 text-slate-600 dark:text-zinc-300 border-slate-500/30'
+                        : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                      : undefined,
                     icon: <LayoutGrid className="h-4 w-4 text-primary" />,
                     onSelect: () => {
                       if (activeView !== 'facility-sections') {
@@ -29440,69 +29710,121 @@ export default function App() {
               }))
               .sort((a, b) => a.label.localeCompare(b.label));
 
+            const totalMatchedItems = sortedGroups.reduce((sum, g) => sum + g.items.length, 0);
+
             return (
-              <div className="flex-1 min-h-0 flex flex-col px-6 py-4 overflow-hidden">
-                {sortedGroups.length === 0 ? (
-                  <div className="flex-1 flex items-center justify-center text-center text-sm text-muted-foreground">
-                    No matching devices, rooms, or sections found{globalSearchQuery ? ` for "${globalSearchQuery}"` : ''}.
+              <>
+                <DialogHeader className="m-0 px-6 pt-5 pb-4 border-b bg-card shrink-0">
+                  <DialogTitle className="flex items-center gap-2 text-base font-bold">
+                    <Search className="h-4 w-4 text-primary" />
+                    Global Search
+                  </DialogTitle>
+                  <DialogDescription className="text-xs text-muted-foreground">
+                    Search across devices, actions, hardware, rooms, and sections simultaneously.
+                  </DialogDescription>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 w-full">
+                    <div className="relative w-full max-w-[60%] bg-card">
+                      <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400 z-10 pointer-events-none" />
+                      <Input
+                        autoFocus
+                        autoComplete="off"
+                        type="text"
+                        placeholder="Search facilities, actions, hardware, rooms, sections..."
+                        className="pl-10 pr-8 h-10 bg-card duration-1000"
+                        underlineClassName="duration-1000"
+                        value={globalSearchQuery}
+                        onChange={(e) => setGlobalSearchQuery(e.target.value)}
+                      />
+                      {globalSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setGlobalSearchQuery('')}
+                          aria-label="Clear search"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer z-10"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {q && (
+                      <span className="text-xs font-medium text-muted-foreground shrink-0">
+                        {totalMatchedItems} {totalMatchedItems === 1 ? 'item' : 'items'} found
+                      </span>
+                    )}
                   </div>
-                ) : (
-                  <div className="flex-1 min-h-0 flex flex-row gap-4 overflow-x-auto pb-2 snap-x">
-                    {sortedGroups.map(group => (
-                      <div
-                        key={group.key}
-                        className="w-[calc(50%-0.5rem)] min-w-[calc(50%-0.5rem)] h-full shrink-0 snap-start flex flex-col rounded-xl border bg-muted/20 overflow-hidden"
-                      >
-                        <div className="flex items-center justify-between px-3.5 py-2.5 border-b bg-card/70 shrink-0">
-                          <span className="text-xs font-bold tracking-wide text-foreground flex items-center gap-2 truncate">
-                            {group.icon}
-                            {group.label}
-                          </span>
-                          <Badge variant="secondary" className="text-[10px] font-semibold shrink-0">
-                            {group.items.length}
-                          </Badge>
-                        </div>
-                        <div className="flex-1 min-h-0 p-3 overflow-y-auto">
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            {group.items.map(item => (
-                              <button
-                                key={item.id}
-                                type="button"
-                                onClick={item.onSelect}
-                                className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card/80 hover:bg-accent/70 text-left transition-colors cursor-pointer group min-w-0"
-                              >
-                                <div className="flex items-center gap-2.5 min-w-0">
-                                  <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0">
-                                    {item.icon}
+                </DialogHeader>
+
+                <div className="flex-1 min-h-0 flex flex-col px-6 py-4 overflow-hidden">
+                  {sortedGroups.length === 0 ? (
+                    <div className="flex-1 flex items-center justify-center text-center text-sm text-muted-foreground">
+                      No matching items found{globalSearchQuery ? ` for "${globalSearchQuery}"` : ''}.
+                    </div>
+                  ) : (
+                    <div className="flex-1 min-h-0 flex flex-row gap-4 overflow-x-auto pb-2 snap-x">
+                      {sortedGroups.map(group => (
+                        <div
+                          key={group.key}
+                          className="w-[calc(50%-0.5rem)] min-w-[calc(50%-0.5rem)] h-full shrink-0 snap-start flex flex-col rounded-xl border bg-muted/20 overflow-hidden"
+                        >
+                          <div className="flex items-center justify-between px-3.5 py-2.5 border-b bg-card/70 shrink-0">
+                            <span className="text-xs font-bold tracking-wide text-foreground flex items-center gap-2 truncate">
+                              {group.icon}
+                              {group.label}
+                            </span>
+                            <Badge variant="secondary" className="text-[10px] font-semibold shrink-0">
+                              {group.items.length}
+                            </Badge>
+                          </div>
+                          <div className="flex-1 min-h-0 p-3 overflow-y-auto">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                              {group.items.map(item => (
+                                <button
+                                  key={item.id}
+                                  type="button"
+                                  onClick={item.onSelect}
+                                  className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card/80 hover:bg-accent/70 text-left transition-colors cursor-pointer group min-w-0"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0">
+                                      <span
+                                        key={`gs-icon-${item.id}-${shakingItems[item.id] || 0}`}
+                                        className={cn(
+                                          "inline-flex shrink-0",
+                                          (shakingItems[item.id] || 0) > 0 && "animate-subtle-shake"
+                                        )}
+                                      >
+                                        {item.icon}
+                                      </span>
+                                    </div>
+                                    <div className="min-w-0">
+                                      <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
+                                        {item.name}
+                                      </p>
+                                      <p className="text-[11px] text-muted-foreground truncate">
+                                        {item.subtitle}
+                                      </p>
+                                    </div>
                                   </div>
-                                  <div className="min-w-0">
-                                    <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
-                                      {item.name}
-                                    </p>
-                                    <p className="text-[11px] text-muted-foreground truncate">
-                                      {item.subtitle}
-                                    </p>
-                                  </div>
-                                </div>
-                                {item.badgeText ? (
-                                  <Badge
-                                    variant="outline"
-                                    className={cn("text-[10px] shrink-0", item.badgeClassName)}
-                                  >
-                                    {item.badgeText}
-                                  </Badge>
-                                ) : (
-                                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
-                                )}
-                              </button>
-                            ))}
+                                  {item.badgeText ? (
+                                    <Badge
+                                      variant="outline"
+                                      className={cn("text-[10px] shrink-0", item.badgeClassName)}
+                                    >
+                                      {item.badgeText}
+                                    </Badge>
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                                  )}
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
             );
           })()}
         </DialogContent>

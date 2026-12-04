@@ -320,3 +320,25 @@
 [data-sonner-toaster] [data-sonner-toast][data-styled='true']:hover [data-content]::after {
   animation-play-state: paused !important;
 }
+
+@keyframes subtle-shake {
+  0%, 100% {
+    transform: translateX(0) rotate(0deg);
+  }
+  20% {
+    transform: translateX(-2px) rotate(-6deg);
+  }
+  40% {
+    transform: translateX(2px) rotate(6deg);
+  }
+  60% {
+    transform: translateX(-1.5px) rotate(-4deg);
+  }
+  80% {
+    transform: translateX(1.5px) rotate(4deg);
+  }
+}
+
+.animate-subtle-shake {
+  animation: subtle-shake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
