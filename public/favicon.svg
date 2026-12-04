@@ -106,16 +106,16 @@
     />
   </g>
 
-  <!-- Bottom HanssonHub Brand Text Accent -->
+  <!-- Bottom Home Security Brand Text Accent -->
   <text 
     x="256" 
     y="472" 
     text-anchor="middle" 
     fill="#94a3b8" 
     font-family="system-ui, -apple-system, sans-serif" 
-    font-size="24" 
+    font-size="22" 
     font-weight="800" 
-    letter-spacing="5"
+    letter-spacing="4"
     opacity="0.9"
-  >HANSSONHUB</text>
+  >HOME SECURITY</text>
 </svg>

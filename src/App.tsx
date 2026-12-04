@@ -76,6 +76,7 @@ import {
   GetActionDto,
   FacilityType,
   FacilityTypeApp,
+  ApplianceType,
   ChatDto,
   ChatParticipantDto,
   MessageDto,
@@ -804,6 +805,7 @@ const getSectionDirectDevices = (section: any, globalDevices: Device[]): Device[
   });
 
   rawAppliances.filter(isDirect).forEach((item: any) => {
+    const resolvedAppTypeId = resolveApplianceTypeId(item.applianceType ?? item.ApplianceType);
     list.push({
       id: `appliance-${item.id}`,
       name: item.applianceName || item.name || "Unknown Appliance",
@@ -811,6 +813,8 @@ const getSectionDirectDevices = (section: any, globalDevices: Device[]): Device[
       status: (item.isActive || item.status === 'on') ? 'on' : 'off',
       room: '',
       section: sectionIdStr,
+      applianceType: resolvedAppTypeId,
+      applianceTypeName: resolveApplianceTypeName(resolvedAppTypeId),
       powerUsage: item.powerActive ? 150 : 0
     } as Device);
   });
@@ -2300,6 +2304,34 @@ function parseCallUpdate(payload: any): { callDto: CallDto; isLegacy: boolean; l
   }
 }
 
+const DEFAULT_APPLIANCE_TYPES = [
+  { id: ApplianceType.HVAC, name: 'HVAC' },
+  { id: ApplianceType.Generic, name: 'Generic' },
+];
+
+const resolveApplianceTypeId = (val: any, appList?: any): number => {
+  if (val === undefined || val === null || val === '') return ApplianceType.Generic;
+  if (typeof val === 'number' && !Number.isNaN(val)) {
+    return val === ApplianceType.HVAC ? ApplianceType.HVAC : ApplianceType.Generic;
+  }
+  const str = val.toString().trim();
+  if (/^\d+$/.test(str)) {
+    const parsed = parseInt(str, 10);
+    return parsed === ApplianceType.HVAC ? ApplianceType.HVAC : ApplianceType.Generic;
+  }
+  const lower = str.toLowerCase();
+  if (lower === 'hvac' || lower === 'ac' || lower.includes('hvac')) return ApplianceType.HVAC;
+  const types = (appList?.applianceType && appList.applianceType.length > 0) ? appList.applianceType : DEFAULT_APPLIANCE_TYPES;
+  const found = types.find((t: any) => (t.name ?? t.Name ?? '').toLowerCase() === lower);
+  if (found && Number(found.id ?? found.Id) === ApplianceType.HVAC) return ApplianceType.HVAC;
+  return ApplianceType.Generic;
+};
+
+const resolveApplianceTypeName = (val: any, appList?: any): string => {
+  const id = resolveApplianceTypeId(val, appList);
+  return id === ApplianceType.HVAC ? 'HVAC' : 'Generic';
+};
+
 const DEFAULT_UTILITY_TYPES = [
   { id: UtilityType.Electricity, name: 'Electricity' },
   { id: UtilityType.Water, name: 'Water' },
@@ -2536,6 +2568,9 @@ const mergeAppNamesDetailList = (prev: any, rawData: any) => {
     }
     if (key === 'UtilityComponent' || key === 'utilityComponent') {
       next['utilityComponent'] = normalizeUtilityComponentsList(val);
+    }
+    if (key === 'ApplianceType' || key === 'applianceType') {
+      next['applianceType'] = DEFAULT_APPLIANCE_TYPES;
     }
   });
   return next;
@@ -2943,6 +2978,7 @@ export default function App() {
         }
 
         if (type === 'appliance') {
+          const resolvedAppTypeId = resolveApplianceTypeId(item.applianceType ?? item.ApplianceType, appNamesDetailList);
           return {
             id: `appliance-${item.id}`,
             name: item.applianceName || item.name || "Unknown Appliance",
@@ -2950,6 +2986,8 @@ export default function App() {
             status: (item.isActive || item.status === 'on') ? 'on' : 'off',
             room: roomStr,
             section: sectionStr,
+            applianceType: resolvedAppTypeId,
+            applianceTypeName: resolveApplianceTypeName(resolvedAppTypeId, appNamesDetailList),
             powerUsage: item.powerActive ? 150 : 0
           } as Device;
         }
@@ -3052,6 +3090,8 @@ export default function App() {
 
   React.useEffect(() => {
     setFacilitySearchQuery('');
+    setIsGlobalSearchOpen(false);
+    setGlobalSearchQuery('');
   }, [activeView]);
 
   React.useEffect(() => {
@@ -3076,6 +3116,7 @@ export default function App() {
         const sectionStr = itemSectionId.toString();
 
         if (type === 'appliance') {
+          const resolvedAppTypeId = resolveApplianceTypeId(item.applianceType ?? item.ApplianceType, appNamesDetailList);
           return {
             id: `appliance-${item.id}`,
             name: item.applianceName || item.name || "Unknown Appliance",
@@ -3083,6 +3124,8 @@ export default function App() {
             status: isPropActive(item) ? 'on' : 'off',
             room: roomStr,
             section: sectionStr,
+            applianceType: resolvedAppTypeId,
+            applianceTypeName: resolveApplianceTypeName(resolvedAppTypeId, appNamesDetailList),
             powerUsage: item.powerActive ? 150 : 0
           } as Device;
         }
@@ -3172,6 +3215,8 @@ export default function App() {
   const [isMicOverlayActive, setIsMicOverlayActive] = React.useState<boolean>(false);
   const [is3DOverlayOpen, setIs3DOverlayOpen] = React.useState<boolean>(false);
   const [isHeaderActionsOpen, setIsHeaderActionsOpen] = React.useState<boolean>(false);
+  const [isGlobalSearchOpen, setIsGlobalSearchOpen] = React.useState<boolean>(false);
+  const [globalSearchQuery, setGlobalSearchQuery] = React.useState<string>('');
   const [isMicMinimized, setIsMicMinimized] = React.useState<boolean>(false);
   const [fridayResponse, setFridayResponse] = React.useState<string | null>(null);
   const [isFridaySpeaking, setIsFridaySpeaking] = React.useState<boolean>(false);
@@ -3256,6 +3301,18 @@ export default function App() {
   }, []);
 
   const [isLoggedIn, setIsLoggedIn] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!isLoggedIn) return;
+    const handleGlobalSearchShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsGlobalSearchOpen(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleGlobalSearchShortcut);
+    return () => window.removeEventListener('keydown', handleGlobalSearchShortcut);
+  }, [isLoggedIn]);
   const fetchedViewsRef = React.useRef<Record<string, boolean>>({});
   const [userDto, setUserDto] = React.useState<GetUserDto | null>(null);
   const [userProfile, setUserProfile] = React.useState<UserProfile | null>(null);
@@ -3548,7 +3605,7 @@ export default function App() {
     password: '',
     streamPath: '',
     port: 80,
-    applianceType: 1,
+    applianceType: ApplianceType.HVAC,
     utilityType: UtilityType.Electricity,
     utilityComponent: UtilityComponent.Generator,
     timeOut: 0,
@@ -3584,7 +3641,7 @@ export default function App() {
         password: '',
         streamPath: '',
         port: 80,
-        applianceType: 1,
+        applianceType: ApplianceType.HVAC,
         utilityType: UtilityType.Electricity,
         utilityComponent: UtilityComponent.Generator,
         timeOut: 0,
@@ -3629,13 +3686,7 @@ export default function App() {
     })),
     contactCategoryIdNames: (contactCategories || []).map(c => ({ id: c.id, name: c.name })),
     actionIdNames: (actions || []).map(a => ({ id: a.id, name: a.actionName })),
-    applianceType: [
-      { id: 1, name: 'TV' },
-      { id: 2, name: 'Fridge' },
-      { id: 3, name: 'Coffee Maker' },
-      { id: 4, name: 'AC' },
-      { id: 5, name: 'Sprinklers' }
-    ],
+    applianceType: DEFAULT_APPLIANCE_TYPES,
     utilityType: DEFAULT_UTILITY_TYPES,
     utilityComponent: DEFAULT_UTILITY_COMPONENTS,
     gender: [
@@ -4675,6 +4726,9 @@ export default function App() {
   const [isAddRoomOpen, setIsAddRoomOpen] = React.useState(false);
   const [roomLocked, setRoomLocked] = React.useState(false);
   const [isLockingRoomDoors, setIsLockingRoomDoors] = React.useState(false);
+  const [bulkTogglingFacility, setBulkTogglingFacility] = React.useState<
+    'appliance' | 'window' | 'door' | 'camera' | 'action' | 'light' | 'external' | null
+  >(null);
   const [isTokenModalOpen, setIsTokenModalOpen] = React.useState(false);
   const [generatedToken, setGeneratedToken] = React.useState<GetTokenDto | null>(null);
   const [newGroupImageUrl, setNewGroupImageUrl] = React.useState("");
@@ -7621,7 +7675,12 @@ export default function App() {
             room: (roomVal !== undefined && roomVal !== null && roomVal !== '') ? roomVal : existRoom,
             section: (sectionVal !== undefined && sectionVal !== null && sectionVal !== '') ? sectionVal : existSection,
             value: type === 'light' ? (brightnessVal !== undefined ? brightnessVal : (existingDev?.value ?? 0)) : undefined,
-            applianceType: appTypeVal ? ((appNamesDetailList?.applianceType || []).find(t => t.name === appTypeVal)?.id || 1) : (existingDev?.applianceType),
+            applianceType: type === 'appliance'
+              ? resolveApplianceTypeId(appTypeVal ?? existingDev?.applianceType, appNamesDetailList)
+              : existingDev?.applianceType,
+            applianceTypeName: type === 'appliance'
+              ? resolveApplianceTypeName(appTypeVal ?? existingDev?.applianceType, appNamesDetailList)
+              : existingDev?.applianceTypeName,
             ...(type === 'door' ? { doorType: doorTypeMapped, doorTypeId: resolvedDoorTypeId } : {}),
             ...(minAccessMapped ? { minimumAccessLevel: minAccessMapped } : {})
           };
@@ -10504,7 +10563,7 @@ export default function App() {
               id: parseInt(rawId), 
               isActive: nextActive, 
               applianceName: appDto?.applianceName || d.name,
-              applianceType: appDto?.applianceType ? ((appNamesDetailList?.applianceType || []).find(t => t.name === (appDto as any).applianceType)?.id || 1) : 1,
+              applianceType: resolveApplianceTypeId(appDto?.applianceType ?? d.applianceType, appNamesDetailList),
               roomId: resolveRoomId(appDto?.roomId, rooms),
               sectionId: resolveSectionId(appDto?.sectionId, sections),
               isHidden: false
@@ -10642,6 +10701,304 @@ export default function App() {
 
       await executeToggle();
     };
+
+  type BulkFacilityKind = 'appliance' | 'window' | 'door' | 'camera' | 'action' | 'light' | 'external';
+
+  const isBulkDeviceItemOn = (d: Device): boolean => {
+    if (d.type === 'door' || d.type === 'window') {
+      const rawId = getRawId(d.id);
+      const dto = d.type === 'door'
+        ? (doors || []).find(item => item.id.toString() === rawId.toString())
+        : (windows || []).find(item => item.id.toString() === rawId.toString());
+      if (dto) {
+        return !Boolean(dto.isLocked);
+      }
+      return d.status !== 'locked' && d.status !== 'open-locked';
+    }
+    return d.status === 'on' || d.status === 'active';
+  };
+
+  const getFacilityBulkStats = (kind: BulkFacilityKind): { totalCount: number; anyOn: boolean } => {
+    if (kind === 'action') {
+      const list = actions || [];
+      return { totalCount: list.length, anyOn: list.some(a => Boolean(a.actionActive)) };
+    }
+    if (kind === 'external') {
+      const list = externals || [];
+      return { totalCount: list.length, anyOn: list.some(e => Boolean(e.isActive)) };
+    }
+    const list = (devices || []).filter(d => d.type === kind);
+    return { totalCount: list.length, anyOn: list.some(isBulkDeviceItemOn) };
+  };
+
+  const handleBulkFacilityToggle = async (kind: BulkFacilityKind) => {
+    if (!isOwner || bulkTogglingFacility !== null) return;
+
+    const { totalCount, anyOn } = getFacilityBulkStats(kind);
+    if (totalCount === 0 || !anyOn) return;
+
+    // Never turn on items from the bulk toggle; only deactivate currently active items.
+    const targetOn = false;
+
+    const executeBulk = async () => {
+      setBulkTogglingFacility(kind);
+      try {
+        if (kind === 'action') {
+          const targets = (actions || []).filter(a => Boolean(a.actionActive));
+          if (targets.length === 0) return;
+          const results = await Promise.allSettled(
+            targets.map(async (act) => {
+              await apiFetch(`/Action/ActivateDeactivateAction?id=${act.id}`, {
+                method: 'POST',
+                body: ''
+              });
+              return act.id;
+            })
+          );
+          const succeededIds = results
+            .filter((r): r is PromiseFulfilledResult<number> => r.status === 'fulfilled')
+            .map(r => r.value);
+          const failedCount = results.length - succeededIds.length;
+          if (succeededIds.length > 0) {
+            setActions(prev => prev.map(a => succeededIds.includes(a.id) ? { ...a, actionActive: false } : a));
+            addLogEntry('Automation', `Deactivated ${succeededIds.length} action(s)`);
+            toast.success(`Deactivated ${succeededIds.length} ${succeededIds.length === 1 ? 'action' : 'actions'}`, {
+              icon: getNotificationIcon('action', { isActive: false })
+            });
+          }
+          if (failedCount > 0) {
+            toast.error(`Failed to deactivate ${failedCount} ${failedCount === 1 ? 'action' : 'actions'}`, {
+              icon: getNotificationIcon('action')
+            });
+          }
+          return;
+        }
+
+        if (kind === 'external') {
+          const targets = (externals || []).filter(ext => Boolean(ext.isActive));
+          if (targets.length === 0) return;
+          const results = await Promise.allSettled(
+            targets.map(async (ext) => {
+              const payload = {
+                id: Number(ext.id),
+                externalName: ext.externalName,
+                isActive: false,
+                isTriggered: isExternalTriggered(ext),
+                actionIds: ext.actionIds || [],
+                roomId: resolveRoomId(ext.roomId, rooms),
+                sectionId: resolveSectionId(ext.sectionId, sections),
+                isHidden: false
+              };
+              await apiFetch('/External/UpdateExternal', {
+                method: 'PUT',
+                body: JSON.stringify(payload)
+              });
+              return ext.id.toString();
+            })
+          );
+          const succeededRawIds = results
+            .filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled')
+            .map(r => r.value);
+          const failedCount = results.length - succeededRawIds.length;
+          if (succeededRawIds.length > 0) {
+            setExternals(prev => prev.map(e => succeededRawIds.includes(e.id.toString()) ? { ...e, isActive: false } : e));
+            setDevices(prev => prev.map(d =>
+              d.type === ('external' as any) && succeededRawIds.includes(getRawId(d.id))
+                ? { ...d, status: 'inactive' }
+                : d
+            ));
+            addLogEntry('Hardware Security', `Disabled ${succeededRawIds.length} external(s)`);
+            toast.success(`Disabled ${succeededRawIds.length} ${succeededRawIds.length === 1 ? 'external' : 'externals'}`, {
+              icon: getNotificationIcon('external', { isActive: false })
+            });
+          }
+          if (failedCount > 0) {
+            toast.error(`Failed to disable ${failedCount} ${failedCount === 1 ? 'external' : 'externals'}`, {
+              icon: getNotificationIcon('external')
+            });
+          }
+          return;
+        }
+
+        const targets = (devices || []).filter(d => d.type === kind && isBulkDeviceItemOn(d));
+        if (targets.length === 0) return;
+
+        const results = await Promise.allSettled(
+          targets.map(async (d) => {
+            const rawId = getRawId(d.id);
+            if (kind === 'appliance') {
+              const appDto = (appliances || []).find(a => a.id.toString() === rawId.toString());
+              const resolvedAppType = resolveApplianceTypeId(appDto?.applianceType ?? d.applianceType, appNamesDetailList);
+              const payload = {
+                id: parseInt(rawId, 10),
+                isActive: targetOn,
+                applianceName: appDto?.applianceName || d.name,
+                applianceType: resolvedAppType,
+                roomId: resolveRoomId(appDto?.roomId ?? d.room, rooms),
+                sectionId: resolveSectionId(appDto?.sectionId ?? d.section, sections),
+                isHidden: false
+              };
+              await apiFetch('/Appliance/UpdateAppliance', {
+                method: 'PUT',
+                body: JSON.stringify(payload)
+              });
+              return { devId: d.id, rawId };
+            }
+
+            if (kind === 'light') {
+              const lightDto = (lights || []).find(l => l.id.toString() === rawId.toString());
+              const currentBrightness = d.value ?? lightDto?.brightnessLevel ?? 0;
+              const payload = {
+                id: parseInt(rawId, 10),
+                isActive: targetOn,
+                lightName: lightDto?.lightName || d.name,
+                brightnessLevel: currentBrightness,
+                roomId: resolveRoomId(lightDto?.roomId ?? d.room, rooms),
+                sectionId: resolveSectionId(lightDto?.sectionId ?? d.section, sections),
+                isHidden: false
+              };
+              await apiFetch('/Light/UpdateLight', {
+                method: 'PUT',
+                body: JSON.stringify(payload)
+              });
+              return { devId: d.id, rawId };
+            }
+
+            if (kind === 'camera') {
+              const token = localStorage.getItem('token');
+              await apiFetch(`/Camera/ToggleCamera?id=${rawId}`, {
+                method: 'POST',
+                headers: {
+                  'Authorization': `Bearer ${token}`
+                },
+                body: ''
+              });
+              return { devId: d.id, rawId };
+            }
+
+            if (kind === 'door') {
+              await apiFetch(`/Door/LockDoor?id=${rawId}`, { method: 'PUT' });
+              return { devId: d.id, rawId };
+            }
+
+            // kind === 'window'
+            await apiFetch(`/Window/LockWindow?id=${rawId}`, { method: 'PUT' });
+            return { devId: d.id, rawId };
+          })
+        );
+
+        const succeeded = results
+          .filter((r): r is PromiseFulfilledResult<{ devId: string; rawId: string }> => r.status === 'fulfilled')
+          .map(r => r.value);
+        const failedCount = results.length - succeeded.length;
+        const succeededDevIds = succeeded.map(s => s.devId);
+        const succeededRawIds = succeeded.map(s => s.rawId);
+
+        if (succeeded.length > 0) {
+          if (kind === 'appliance') {
+            setAppliances(prev => prev.map(item => succeededRawIds.includes(item.id.toString()) ? { ...item, isActive: false } : item));
+            setDevices(prev => prev.map(dev => succeededDevIds.includes(dev.id) ? { ...dev, status: 'off' } : dev));
+          } else if (kind === 'light') {
+            setLights(prev => prev.map(item => succeededRawIds.includes(item.id.toString()) ? { ...item, isActive: false } : item));
+            setDevices(prev => prev.map(dev => succeededDevIds.includes(dev.id) ? { ...dev, status: 'off' } : dev));
+          } else if (kind === 'camera') {
+            setCameras(prev => prev.map(item => succeededRawIds.includes(item.id.toString()) ? { ...item, isActive: false } : item));
+            setDevices(prev => prev.map(dev => succeededDevIds.includes(dev.id) ? { ...dev, status: 'inactive' } : dev));
+          } else if (kind === 'door') {
+            setDoors(prev => prev.map(item => succeededRawIds.includes(item.id.toString()) ? { ...item, isLocked: true, isOpen: false } : item));
+            setDevices(prev => prev.map(dev => succeededDevIds.includes(dev.id) ? { ...dev, status: 'locked' } : dev));
+          } else if (kind === 'window') {
+            setWindows(prev => prev.map(item => succeededRawIds.includes(item.id.toString()) ? { ...item, isLocked: true, isOpen: false } : item));
+            setDevices(prev => prev.map(dev => succeededDevIds.includes(dev.id) ? { ...dev, status: 'locked' } : dev));
+          }
+
+          const pluralLabel = `${kind}${succeeded.length === 1 ? '' : 's'}`;
+          const verb = (kind === 'door' || kind === 'window') ? 'Locked' : 'Turned off';
+          addLogEntry('Facility Control', `${verb} ${succeeded.length} ${pluralLabel}`);
+          toast.success(`${verb} ${succeeded.length} ${pluralLabel}`, {
+            icon: getNotificationIcon(kind, {
+              isActive: false,
+              status: (kind === 'door' || kind === 'window') ? 'locked' : 'off'
+            })
+          });
+        }
+
+        if (failedCount > 0) {
+          toast.error(`Failed to deactivate ${failedCount} ${kind}${failedCount === 1 ? '' : 's'}`, {
+            icon: getNotificationIcon(kind)
+          });
+        }
+      } finally {
+        setBulkTogglingFacility(null);
+      }
+    };
+
+    await executeBulk();
+  };
+
+  const renderFacilityBulkToggle = (kind: BulkFacilityKind) => {
+    if (!isOwner) return null;
+    const stats = getFacilityBulkStats(kind);
+    const isProcessing = bulkTogglingFacility === kind;
+    if (!stats.anyOn && !isProcessing) return null;
+
+    if (kind === 'action' || kind === 'door' || kind === 'window') {
+      const canDeactivate = stats.anyOn && !isProcessing && stats.totalCount > 0;
+      const actionLabel =
+        kind === 'action'
+          ? 'Pause all active actions'
+          : kind === 'door'
+            ? 'Lock all unlocked doors'
+            : 'Lock all unlocked windows';
+      return (
+        <Button
+          type="button"
+          variant="outline"
+          size="icon"
+          disabled={!canDeactivate}
+          onClick={() => {
+            if (canDeactivate) {
+              void handleBulkFacilityToggle(kind);
+            }
+          }}
+          title={actionLabel}
+          aria-label={actionLabel}
+          className={cn(
+            "h-10 w-10 rounded-lg border-2 border-white dark:border-white shrink-0 transition-colors shadow-sm bg-card text-foreground hover:bg-accent cursor-pointer"
+          )}
+        >
+          {isProcessing ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : kind === 'action' ? (
+            <Pause className="h-4 w-4" />
+          ) : (
+            <Lock className="h-4 w-4" />
+          )}
+        </Button>
+      );
+    }
+
+    // Left (unchecked) while active items remain; toggling right (checked) deactivates active items.
+    const isRight = !stats.anyOn || isProcessing;
+    return (
+      <Switch
+        size="lg"
+        checked={isRight}
+        disabled={!stats.anyOn || isProcessing || stats.totalCount === 0}
+        onCheckedChange={(checked) => {
+          if (checked && stats.anyOn) {
+            void handleBulkFacilityToggle(kind);
+          }
+        }}
+        title={`Deactivate active ${kind}s`}
+        aria-label={`Deactivate active ${kind}s`}
+        className={cn(
+          "border-2 border-white dark:border-white after:inset-0 shrink-0 shadow-sm",
+          stats.anyOn && !isProcessing ? "cursor-pointer" : "cursor-not-allowed"
+        )}
+      />
+    );
+  };
 
   const handleUtilityComponentChange = async (id: string, nextComponentId: number) => {
     const d = devices.find(
@@ -10995,10 +11352,9 @@ export default function App() {
       const rawId = getRawId(device.id);
       if (device.type === 'appliance') {
         const appDto = (appliances || []).find(a => a.id.toString() === rawId || a.applianceName === device.name);
-        if (appDto) {
-          const typeId = (appNamesDetailList?.applianceType || []).find(t => t.name === (appDto as any).applianceType)?.id || 1;
-          finalDevice.applianceType = typeId;
-        }
+        const resolvedTypeId = resolveApplianceTypeId(appDto?.applianceType ?? device.applianceType, appNamesDetailList);
+        finalDevice.applianceType = resolvedTypeId;
+        finalDevice.applianceTypeName = resolveApplianceTypeName(resolvedTypeId, appNamesDetailList);
       }
       if (device.type === 'utility') {
         const utilDto = (utilities || []).find(u => u.id.toString() === rawId || u.utilityName === device.name);
@@ -11496,7 +11852,7 @@ export default function App() {
                 sectionId: finalSectionId,
                 isHidden: false,
                 applianceName: editingDevice.name,
-                applianceType: parseInt(editingDevice.applianceType?.toString() || '1'),
+                applianceType: resolveApplianceTypeId(editingDevice.applianceType, appNamesDetailList),
                 isActive: true
               })
             });
@@ -11601,10 +11957,17 @@ export default function App() {
             resolvedDoorMinAccessVal = resolveAccessLevelId(editingDevice.minimumAccessLevel, appNamesDetailList) || AccessLevel.Visitor;
           }
 
+          const resolvedEditingAppType = editingDevice.type === 'appliance'
+            ? resolveApplianceTypeId(editingDevice.applianceType, appNamesDetailList)
+            : undefined;
           const processedEditingDevice = {
             ...editingDevice,
             room: finalRoom,
             section: finalSection,
+            ...(editingDevice.type === 'appliance' ? {
+              applianceType: resolvedEditingAppType,
+              applianceTypeName: resolveApplianceTypeName(resolvedEditingAppType, appNamesDetailList)
+            } : {}),
             ...(doorTypeName ? { doorType: doorTypeName, doorTypeId: resolvedDoorTypeIdVal, minimumAccessLevel: resolvedDoorMinAccessVal } : {})
           };
           setDevices(prev => prev.map(d => d.id === editingDevice.id ? { ...d, ...processedEditingDevice } as Device : d));
@@ -11632,7 +11995,7 @@ export default function App() {
             setAppliances(prev => prev.map(a => a.id.toString() === rawId ? {
               ...a,
               applianceName: editingDevice.name || a.applianceName,
-              applianceType: (appNamesDetailList?.applianceType || []).find((t: any) => t.id.toString() === editingDevice.applianceType?.toString())?.name || a.applianceType,
+              applianceType: resolveApplianceTypeName(editingDevice.applianceType, appNamesDetailList),
               roomId: finalRoomId,
               roomName: finalRoomId !== null ? (rooms || []).find(r => r.id.toString() === finalRoomId.toString())?.name : undefined,
               sectionId: finalSectionId,
@@ -11840,7 +12203,7 @@ export default function App() {
           }); 
           setIsAddDeviceOpen(false);
         } else if (inferredType === 'appliance') {
-          const appType = newDevice.applianceType || 1;
+          const appType = resolveApplianceTypeId(newDevice.applianceType, appNamesDetailList);
           const payload = {
             roomId: resolveRoomId(newDevice.room, rooms),
             sectionId: resolveSectionId(newDevice.section, sections),
@@ -11987,7 +12350,7 @@ export default function App() {
           password: '',
           streamPath: '',
           port: 80,
-          applianceType: 1,
+          applianceType: ApplianceType.HVAC,
           utilityType: UtilityType.Electricity,
           utilityComponent: UtilityComponent.Generator,
           timeOut: 0,
@@ -13787,10 +14150,6 @@ export default function App() {
                     <span className="text-[10px] text-slate-500 dark:text-zinc-400 uppercase">System Role</span>
                     <span className="text-xs font-medium">{userProfile.getUserDto.roleName}</span>
                   </div>
-                  <div className="flex flex-col gap-1 text-left">
-                    <span className="text-[10px] text-slate-500 dark:text-zinc-400 uppercase">Member Since</span>
-                    <span className="text-xs font-medium">October 2023</span>
-                  </div>
 
                 </div>
               </div>
@@ -14544,7 +14903,8 @@ export default function App() {
                   onChange={(e) => setFacilitySearchQuery(e.target.value)}
                 />
               </div>
-              <div className="flex flex-row items-center gap-3 shrink-0">
+              <div className="flex flex-row flex-wrap items-center gap-3 shrink-0">
+                {renderFacilityBulkToggle('action')}
                 <Button onClick={() => {
                   setActionForm({
                     actionName: '',
@@ -14873,7 +15233,8 @@ export default function App() {
                 onChange={(e) => setFacilitySearchQuery(e.target.value)}
               />
             </div>
-            <div className="flex items-center gap-3 w-full sm:w-auto">
+            <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto justify-end">
+              {renderFacilityBulkToggle('external')}
               <div className="flex items-center rounded-lg border bg-card p-1">
                 <button
                   className={cn(
@@ -14882,7 +15243,7 @@ export default function App() {
                   )}
                   onClick={() => setFacilitySortBy('room')}
                 >
-                  By Room
+                  Room
                 </button>
                 <button
                   className={cn(
@@ -14891,7 +15252,7 @@ export default function App() {
                   )}
                   onClick={() => setFacilitySortBy('section')}
                 >
-                  By Section
+                  Section
                 </button>
               </div>
               {isOwner && (
@@ -15329,7 +15690,19 @@ export default function App() {
                   </>
                 )}
               </div>
-              <div className="flex flex-row items-center gap-3 shrink-0">
+              <div className="flex flex-row flex-wrap items-center gap-3 shrink-0">
+                {!isRoom && (
+                  activeView === 'facility-appliances' ||
+                  activeView === 'facility-windows' ||
+                  activeView === 'facility-doors' ||
+                  activeView === 'facility-cameras' ||
+                  activeView === 'facility-lights'
+                ) && renderFacilityBulkToggle(
+                  activeView === 'facility-appliances' ? 'appliance' :
+                  activeView === 'facility-windows' ? 'window' :
+                  activeView === 'facility-doors' ? 'door' :
+                  activeView === 'facility-cameras' ? 'camera' : 'light'
+                )}
                 {!isRoom && activeView !== 'facility-utilities' && (
                   <div className="flex items-center rounded-lg border bg-card p-1">
                     <button
@@ -15339,7 +15712,7 @@ export default function App() {
                       )}
                       onClick={() => setFacilitySortBy('room')}
                     >
-                      By Room
+                      Room
                     </button>
                     <button
                       className={cn(
@@ -15348,7 +15721,7 @@ export default function App() {
                       )}
                       onClick={() => setFacilitySortBy('section')}
                     >
-                      By Section
+                      Section
                     </button>
                   </div>
                 )}
@@ -17108,6 +17481,20 @@ export default function App() {
                       transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
                       className="flex items-center gap-2 sm:gap-2.5 pl-2 sm:pl-2.5 pr-0.5 whitespace-nowrap"
                     >
+                      {/* Global Search Button */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGlobalSearchQuery('');
+                          setIsGlobalSearchOpen(true);
+                        }}
+                        className="relative rounded-full p-1.5 bg-background/90 hover:bg-background text-foreground border border-border/50 shadow-2xs transition-all flex items-center justify-center cursor-pointer shrink-0"
+                        title="Search devices, rooms, and sections (Ctrl+K)"
+                        aria-label="Global Search"
+                      >
+                        <Search className="h-4 w-4" />
+                      </button>
+
                       {/* Microphone Button */}
                       <button 
                         className={cn(
@@ -22048,8 +22435,10 @@ export default function App() {
                 
                 
                 <div className="space-y-1">
-                  <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Device Type</span>
-                  <div className="font-medium capitalize">{selectedAppliance.type}</div>
+                  <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Appliance Type</span>
+                  <div className="font-medium">
+                    {resolveApplianceTypeName(currentApplianceDto?.applianceType ?? selectedAppliance.applianceType, appNamesDetailList)}
+                  </div>
                 </div>
                 {currentApplianceDto && (
                   <>
@@ -28602,6 +28991,522 @@ export default function App() {
           onToggleDevice={handleToggle}
         />
       )}
+
+      <Dialog
+        open={isGlobalSearchOpen}
+        onOpenChange={(open) => {
+          if (!open) {
+            const hasDetailModalOpen =
+              isCameraModalOpen ||
+              isApplianceModalOpen ||
+              isUtilityModalOpen ||
+              isDoorModalOpen ||
+              isLightModalOpen ||
+              isViewWindowOpen ||
+              isViewExternalOpen ||
+              isViewSectionOpen;
+            if (hasDetailModalOpen) return;
+            setIsGlobalSearchOpen(false);
+            setGlobalSearchQuery('');
+          } else {
+            setIsGlobalSearchOpen(true);
+          }
+        }}
+      >
+        <DialogContent
+          overlayClassName="z-40"
+          className="z-40 w-[80vw] max-w-[80vw] sm:max-w-[80vw] h-[78vh] max-h-[78vh] p-0 gap-0 flex flex-col overflow-hidden bg-card text-foreground border shadow-2xl"
+        >
+          <DialogHeader className="m-0 px-6 pt-5 pb-4 border-b bg-card shrink-0">
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Search className="h-4 w-4 text-primary" />
+              Global Search
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-foreground">
+              Search across devices, rooms, and sections simultaneously.
+            </DialogDescription>
+            <div className="mt-3 w-full max-w-[60%] bg-card">
+              <div className="flex items-center w-full h-10 border-0 border-b-2 border-border rounded-none bg-card px-1 focus-within:border-b-primary transition-colors">
+                <Search className="h-4 w-4 text-muted-foreground shrink-0 mr-2.5 pointer-events-none" />
+                <input
+                  type="text"
+                  autoFocus
+                  autoComplete="off"
+                  placeholder="Search facilities, devices, rooms, sections..."
+                  className="w-full h-full bg-card text-sm text-foreground placeholder:text-muted-foreground outline-none border-0"
+                  value={globalSearchQuery}
+                  onChange={(e) => setGlobalSearchQuery(e.target.value)}
+                />
+                {globalSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setGlobalSearchQuery('')}
+                    aria-label="Clear search"
+                    className="ml-2 rounded-full p-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </DialogHeader>
+
+          {(() => {
+            const q = globalSearchQuery.trim().toLowerCase();
+
+            const isNumericIdStr = (val?: string | number | null): boolean =>
+              val !== undefined && val !== null && /^\d+$/.test(val.toString().trim());
+
+            const toCamelLabel = (raw?: string | null): string => {
+              if (!raw) return '';
+              const cleaned = raw.toString().trim();
+              if (!cleaned) return '';
+              if (cleaned.toUpperCase() === 'HVAC') return 'HVAC';
+              return cleaned
+                .replace(/([a-z])([A-Z])/g, '$1 $2')
+                .split(/[\s_-]+/)
+                .filter(Boolean)
+                .map(part =>
+                  part.toUpperCase() === 'HVAC'
+                    ? 'HVAC'
+                    : part.charAt(0).toUpperCase() + part.slice(1).toLowerCase()
+                )
+                .join(' ');
+            };
+
+            const findRoomForDevice = (d: Device) => {
+              const rawRoomVal = ((d as any).roomId ?? d.room)?.toString().trim();
+              const rawRoomName = ((d as any).roomName ?? (!isNumericIdStr(d.room) ? d.room : ''))
+                ?.toString()
+                .trim()
+                .toLowerCase();
+              if (!rawRoomVal && !rawRoomName) return undefined;
+              return (rooms || []).find(r => {
+                const candidateIds = [r.id, (r as any).dbId, (r as any).roomId]
+                  .filter(v => v !== undefined && v !== null && v !== '')
+                  .map(v => v.toString().trim());
+                if (rawRoomVal && candidateIds.includes(rawRoomVal)) return true;
+                const rNameLower = r.name?.trim().toLowerCase();
+                if (rawRoomName && rNameLower && rNameLower === rawRoomName) return true;
+                if (rawRoomVal && !isNumericIdStr(rawRoomVal) && rNameLower && rNameLower === rawRoomVal.toLowerCase()) {
+                  return true;
+                }
+                return false;
+              });
+            };
+
+            const doesDeviceMatchRoom = (d: Device, room: Room): boolean => {
+              const rawRoomVal = ((d as any).roomId ?? d.room)?.toString().trim();
+              const rawRoomName = ((d as any).roomName ?? (!isNumericIdStr(d.room) ? d.room : ''))
+                ?.toString()
+                .trim()
+                .toLowerCase();
+              const candidateIds = [room.id, (room as any).dbId, (room as any).roomId]
+                .filter(v => v !== undefined && v !== null && v !== '')
+                .map(v => v.toString().trim());
+              if (rawRoomVal && candidateIds.includes(rawRoomVal)) return true;
+              const rNameLower = room.name?.trim().toLowerCase();
+              if (rawRoomName && rNameLower && rNameLower === rawRoomName) return true;
+              if (rawRoomVal && !isNumericIdStr(rawRoomVal) && rNameLower && rNameLower === rawRoomVal.toLowerCase()) {
+                return true;
+              }
+              return false;
+            };
+
+            const findSectionForDevice = (d: Device, matchedRoom?: Room) => {
+              const rawSecVal = (
+                (d as any).sectionId ??
+                d.section ??
+                getRoomSectionId(((d as any).roomId ?? matchedRoom?.id ?? d.room) as any)
+              )
+                ?.toString()
+                .trim();
+              const rawSecName = ((d as any).sectionName ?? (!isNumericIdStr(d.section) ? d.section : ''))
+                ?.toString()
+                .trim()
+                .toLowerCase();
+              if (!rawSecVal && !rawSecName) return undefined;
+              return (sections || []).find(s => {
+                const candidateIds = [s.id, s.dbId, s.sectionId]
+                  .filter(v => v !== undefined && v !== null && v !== '')
+                  .map(v => v.toString().trim().toLowerCase());
+                if (rawSecVal && candidateIds.includes(rawSecVal.toLowerCase())) return true;
+                const sNameLower = (s.name || s.sectionName)?.trim().toLowerCase();
+                if (rawSecName && sNameLower && sNameLower === rawSecName) return true;
+                if (rawSecVal && !isNumericIdStr(rawSecVal) && sNameLower && sNameLower === rawSecVal.toLowerCase()) {
+                  return true;
+                }
+                return false;
+              });
+            };
+
+            const resolveRoomName = (d: Device, matchedRoom?: Room): string => {
+              if (matchedRoom?.name && !isNumericIdStr(matchedRoom.name)) return matchedRoom.name;
+              const rawRoomVal = ((d as any).roomId ?? d.room)?.toString().trim();
+              const roomLookup = (appNamesDetailList?.roomIdNames || appNamesDetailList?.roomIds || []).find(
+                (r: any) => rawRoomVal && r.id?.toString() === rawRoomVal
+              );
+              if (roomLookup?.name && !isNumericIdStr(roomLookup.name)) return roomLookup.name;
+              const explicit = ((d as any).roomName || (!isNumericIdStr(d.room) ? d.room : ''))?.toString().trim();
+              return explicit && !isNumericIdStr(explicit) ? explicit : '';
+            };
+
+            const resolveSectionName = (d: Device, matchedSection?: Section): string => {
+              const secName = matchedSection?.name || matchedSection?.sectionName;
+              if (secName && !isNumericIdStr(secName)) return secName;
+              const rawSecVal = ((d as any).sectionId ?? d.section)?.toString().trim();
+              const secLookup = (appNamesDetailList?.sectionIdNames || appNamesDetailList?.sectionIds || []).find(
+                (s: any) => rawSecVal && s.id?.toString() === rawSecVal
+              );
+              if (secLookup?.name && !isNumericIdStr(secLookup.name)) return secLookup.name;
+              const explicit = ((d as any).sectionName || (!isNumericIdStr(d.section) ? d.section : ''))?.toString().trim();
+              return explicit && !isNumericIdStr(explicit) ? explicit : '';
+            };
+
+            const getGlobalSearchStatusBadge = (typeKey: string, statusRaw?: string) => {
+              const st = (statusRaw || '').toString().trim().toLowerCase();
+              if (!st) return { text: '', className: '' };
+
+              if (typeKey === 'door' || typeKey === 'window') {
+                if (st === 'open' || st === 'open-locked') {
+                  return {
+                    text: st === 'open-locked' ? 'Open' : 'Open',
+                    className: 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                  };
+                }
+                if (st === 'closed') {
+                  return {
+                    text: 'Closed',
+                    className: 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30',
+                  };
+                }
+                if (st === 'unlocked') {
+                  return {
+                    text: 'Unlocked',
+                    className: 'bg-blue-500/15 text-blue-600 dark:text-blue-400 border-blue-500/30',
+                  };
+                }
+                if (st === 'locked') {
+                  return {
+                    text: 'Locked',
+                    className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+                  };
+                }
+              }
+
+              if (typeKey === 'camera' || typeKey === 'external') {
+                if (st === 'active') {
+                  return {
+                    text: 'Active',
+                    className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+                  };
+                }
+                if (st === 'inactive') {
+                  return {
+                    text: 'Inactive',
+                    className: 'bg-red-500/15 text-red-600 dark:text-red-400 border-red-500/30',
+                  };
+                }
+              }
+
+              if (typeKey === 'appliance' || typeKey === 'utility' || typeKey === 'light') {
+                if (st === 'on' || st === 'active') {
+                  return {
+                    text: 'On',
+                    className: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30',
+                  };
+                }
+                if (st === 'off' || st === 'inactive') {
+                  return {
+                    text: 'Off',
+                    className: 'bg-purple-500/15 text-purple-600 dark:text-purple-400 border-purple-500/30',
+                  };
+                }
+              }
+
+              return {
+                text: toCamelLabel(st),
+                className: getFacilityTypeBadgeColor(typeKey),
+              };
+            };
+
+            const visibleDevices = (devices || []).filter(d => canViewFacilityItem(d));
+            const matchedDevices = visibleDevices.filter(d => {
+              if (!q) return true;
+              const matchedRoom = findRoomForDevice(d);
+              const matchedSection = findSectionForDevice(d, matchedRoom);
+              const roomName = resolveRoomName(d, matchedRoom);
+              const sectionName = resolveSectionName(d, matchedSection);
+              const applianceTypeLabel =
+                d.type === 'appliance'
+                  ? resolveApplianceTypeName(d.applianceType ?? d.applianceTypeName, appNamesDetailList)
+                  : '';
+              const searchable = [
+                d.name,
+                d.type,
+                d.status,
+                applianceTypeLabel,
+                !isNumericIdStr(d.utilityTypeName) ? d.utilityTypeName : '',
+                !isNumericIdStr(d.utilityComponentName) ? d.utilityComponentName : '',
+                roomName,
+                sectionName,
+              ]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+              return searchable.includes(q);
+            });
+
+            const matchedRooms = (rooms || []).filter(room => {
+              if (!q) return true;
+              const secId = getRoomSectionId(room.id);
+              const parentSec = (sections || []).find(
+                s => s.id?.toString() === secId?.toString() || s.dbId?.toString() === secId?.toString()
+              );
+              const searchable = [room.name, parentSec?.name || (!isNumericIdStr(room.section) ? room.section : '')]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+              return searchable.includes(q);
+            });
+
+            const matchedSections = (sections || []).filter(section => {
+              if (!q) return true;
+              const searchable = [section.name, section.type]
+                .filter(Boolean)
+                .join(' ')
+                .toLowerCase();
+              return searchable.includes(q);
+            });
+
+            type GlobalSearchEntry = {
+              id: string;
+              name: string;
+              subtitle: string;
+              badgeText?: string;
+              badgeClassName?: string;
+              icon: React.ReactNode;
+              onSelect: () => void;
+            };
+
+            type FacilityGroup = {
+              key: string;
+              label: string;
+              icon: React.ReactNode;
+              items: GlobalSearchEntry[];
+            };
+
+            const facilityGroupLabelMap: Record<string, string> = {
+              appliance: 'Appliances',
+              camera: 'Cameras',
+              door: 'Doors',
+              external: 'Externals',
+              light: 'Lights',
+              utility: 'Utilities',
+              window: 'Windows',
+            };
+
+            const facilityItemLabelMap: Record<string, string> = {
+              appliance: 'Appliance',
+              camera: 'Camera',
+              door: 'Door',
+              external: 'External',
+              light: 'Light',
+              utility: 'Utility',
+              window: 'Window',
+            };
+
+            const groupsMap = new Map<string, FacilityGroup>();
+
+            matchedDevices.forEach(dev => {
+              const typeKey = (dev.type || 'other').toString().toLowerCase();
+              const label =
+                facilityGroupLabelMap[typeKey] ||
+                `${toCamelLabel(typeKey)}s`;
+              const matchedRoom = findRoomForDevice(dev);
+              const matchedSection = findSectionForDevice(dev, matchedRoom);
+              const roomName = resolveRoomName(dev, matchedRoom);
+              const sectionName = resolveSectionName(dev, matchedSection);
+              const locationLabel = [sectionName, roomName].filter(Boolean).join(' • ');
+
+              let facilityDisplayName = facilityItemLabelMap[typeKey] || toCamelLabel(typeKey);
+              if (typeKey === 'appliance') {
+                facilityDisplayName = resolveApplianceTypeName(
+                  dev.applianceType ?? dev.applianceTypeName,
+                  appNamesDetailList
+                );
+              } else if (typeKey === 'utility') {
+                const uName =
+                  dev.utilityTypeName && !isNumericIdStr(dev.utilityTypeName)
+                    ? toCamelLabel(dev.utilityTypeName)
+                    : 'Utility';
+                facilityDisplayName = uName || 'Utility';
+              }
+
+              const subtitle = locationLabel
+                ? `${facilityDisplayName} • ${locationLabel}`
+                : facilityDisplayName;
+
+              const statusBadge = getGlobalSearchStatusBadge(typeKey, dev.status);
+
+              if (!groupsMap.has(label)) {
+                groupsMap.set(label, {
+                  key: `facility-${typeKey}`,
+                  label,
+                  icon: getNotificationIcon(typeKey),
+                  items: [],
+                });
+              }
+              groupsMap.get(label)!.items.push({
+                id: dev.id,
+                name: dev.name,
+                subtitle,
+                badgeText: statusBadge.text,
+                badgeClassName: statusBadge.className,
+                icon: getNotificationIcon(dev.type, {
+                  isActive: dev.status === 'on' || dev.status === 'active',
+                  status: dev.status,
+                  utilityType: dev.utilityType,
+                }),
+                onSelect: () => {
+                  handleDeviceClick(dev);
+                },
+              });
+            });
+
+            if (matchedRooms.length > 0) {
+              groupsMap.set('Rooms', {
+                key: 'facility-rooms',
+                label: 'Rooms',
+                icon: <HomeIcon className="h-4 w-4 text-primary" />,
+                items: matchedRooms.map(room => {
+                  const RoomIc = iconMap[room.icon || ''] || Sofa;
+                  const secId = getRoomSectionId(room.id);
+                  const parentSec = (sections || []).find(
+                    s => s.id?.toString() === secId?.toString() || s.dbId?.toString() === secId?.toString()
+                  );
+                  const roomDeviceCount = visibleDevices.filter(d => doesDeviceMatchRoom(d, room)).length;
+                  const parentSecLabel =
+                    parentSec?.name || (!isNumericIdStr(room.section) ? room.section : '') || '';
+                  const subtitleParts = [
+                    'Room',
+                    parentSecLabel,
+                    `${roomDeviceCount} ${roomDeviceCount === 1 ? 'Device' : 'Devices'}`,
+                  ].filter(Boolean);
+                  return {
+                    id: `room-${room.id}`,
+                    name: room.name,
+                    subtitle: subtitleParts.join(' • '),
+                    icon: <RoomIc className="h-4 w-4 text-primary" />,
+                    onSelect: () => {
+                      setActiveView(`room-${room.id}` as NavView);
+                    },
+                  };
+                }),
+              });
+            }
+
+            if (matchedSections.length > 0) {
+              groupsMap.set('Sections', {
+                key: 'facility-sections',
+                label: 'Sections',
+                icon: <LayoutGrid className="h-4 w-4 text-primary" />,
+                items: matchedSections.map(section => {
+                  const secRooms = getSectionRooms(section, rooms);
+                  const secDirectDevices = getSectionDirectDevices(section, visibleDevices);
+                  return {
+                    id: `section-${section.id}`,
+                    name: section.name,
+                    subtitle: `Section • ${secRooms.length} ${secRooms.length === 1 ? 'Room' : 'Rooms'} • ${secDirectDevices.length} ${secDirectDevices.length === 1 ? 'Device' : 'Devices'}`,
+                    badgeText: toCamelLabel(section.type || 'general'),
+                    badgeClassName: getFacilityTypeBadgeColor('section'),
+                    icon: <LayoutGrid className="h-4 w-4 text-primary" />,
+                    onSelect: () => {
+                      if (activeView !== 'facility-sections') {
+                        setActiveView('facility-sections');
+                      }
+                      setViewingSection(section);
+                      setIsViewSectionOpen(true);
+                    },
+                  };
+                }),
+              });
+            }
+
+            const sortedGroups = Array.from(groupsMap.values())
+              .map(group => ({
+                ...group,
+                items: [...group.items].sort((a, b) => a.name.localeCompare(b.name)),
+              }))
+              .sort((a, b) => a.label.localeCompare(b.label));
+
+            return (
+              <div className="flex-1 min-h-0 flex flex-col px-6 py-4 overflow-hidden">
+                {sortedGroups.length === 0 ? (
+                  <div className="flex-1 flex items-center justify-center text-center text-sm text-muted-foreground">
+                    No matching devices, rooms, or sections found{globalSearchQuery ? ` for "${globalSearchQuery}"` : ''}.
+                  </div>
+                ) : (
+                  <div className="flex-1 min-h-0 flex flex-row gap-4 overflow-x-auto pb-2 snap-x">
+                    {sortedGroups.map(group => (
+                      <div
+                        key={group.key}
+                        className="w-[calc(50%-0.5rem)] min-w-[calc(50%-0.5rem)] h-full shrink-0 snap-start flex flex-col rounded-xl border bg-muted/20 overflow-hidden"
+                      >
+                        <div className="flex items-center justify-between px-3.5 py-2.5 border-b bg-card/70 shrink-0">
+                          <span className="text-xs font-bold tracking-wide text-foreground flex items-center gap-2 truncate">
+                            {group.icon}
+                            {group.label}
+                          </span>
+                          <Badge variant="secondary" className="text-[10px] font-semibold shrink-0">
+                            {group.items.length}
+                          </Badge>
+                        </div>
+                        <div className="flex-1 min-h-0 p-3 overflow-y-auto">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {group.items.map(item => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={item.onSelect}
+                                className="flex items-center justify-between gap-2 p-2.5 rounded-lg border bg-card/80 hover:bg-accent/70 text-left transition-colors cursor-pointer group min-w-0"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0">
+                                    {item.icon}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">
+                                      {item.name}
+                                    </p>
+                                    <p className="text-[11px] text-muted-foreground truncate">
+                                      {item.subtitle}
+                                    </p>
+                                  </div>
+                                </div>
+                                {item.badgeText ? (
+                                  <Badge
+                                    variant="outline"
+                                    className={cn("text-[10px] shrink-0", item.badgeClassName)}
+                                  >
+                                    {item.badgeText}
+                                  </Badge>
+                                ) : (
+                                  <ChevronRight className="h-4 w-4 text-muted-foreground shrink-0" />
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

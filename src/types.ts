@@ -8,6 +8,11 @@ export enum FacilityType {
   Utility
 }
 
+export enum ApplianceType {
+  HVAC = 1,
+  Generic
+}
+
 export interface CreateActionDto {
   actionName: string;
   description: string;
@@ -131,7 +136,8 @@ export interface Device {
   password?: string;
   streamPath?: string;
   port?: number;
-  applianceType?: number;
+  applianceType?: ApplianceType | number | string;
+  applianceTypeName?: string;
   utilityId?: string;
   utilityType?: number;
   utilityTypeName?: string;

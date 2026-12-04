@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Device, UtilityComponent } from '../types';
+import { ApplianceType, Device, UtilityComponent } from '../types';
 import { Card, CardContent, CardHeader, CardTitle } from './ui/card';
 import { Switch } from './ui/switch';
 import { Slider } from './ui/slider';
@@ -329,6 +329,15 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
               {device.doorType && !/^\d+$/.test(device.doorType.toString()) && (
                 <span className="mt-1 text-[8px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {device.doorType}
+                </span>
+              )}
+              {device.type === 'appliance' && (device.applianceTypeName || device.applianceType !== undefined) && (
+                <span className="mt-1 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  {device.applianceTypeName ||
+                    (Number(device.applianceType) === ApplianceType.HVAC ||
+                    String(device.applianceType).toLowerCase() === 'hvac'
+                      ? 'HVAC'
+                      : 'Generic')}
                 </span>
               )}
               {device.type === 'utility' && (device.utilityTypeName || device.utilityComponentName) && (
