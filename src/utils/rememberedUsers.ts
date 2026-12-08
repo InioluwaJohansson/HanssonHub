@@ -2,6 +2,7 @@ export interface RememberedUser {
   name: string;
   username: string;
   imageUrl: string;
+  cachedAvatarDataUrl?: string;
 }
 
 export class RememberedUsersManager {
@@ -26,6 +27,7 @@ export class RememberedUsersManager {
         name: user.name || users[exists].name,
         username: user.username,
         imageUrl: user.imageUrl || users[exists].imageUrl,
+        cachedAvatarDataUrl: user.cachedAvatarDataUrl || (user.imageUrl === users[exists].imageUrl ? users[exists].cachedAvatarDataUrl : undefined),
       };
     } else {
       users.push(user);

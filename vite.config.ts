@@ -21,8 +21,9 @@ export default defineConfig(({mode}) => {
     },
     server: {
       hmr: false,
+      ws: false,
       watch: {
-        ignored: ['**/*.cjs', '**/*.txt', '**/*.sh', '**/dist/**'],
+        ignored: ['**/*.cjs', '**/*.txt', '**/*.sh', '**/dist/**', '**/app/**'],
       },
     },
   };

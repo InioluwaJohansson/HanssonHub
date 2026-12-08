@@ -3,7 +3,6 @@ import { createServer } from "http";
 import { Server } from "socket.io";
 import path from "path";
 import { fileURLToPath } from "url";
-import { createServer as createViteServer } from "vite";
 import { GoogleGenAI } from "@google/genai";
 
 const getDirname = () => {
@@ -223,31 +222,36 @@ async function startServer() {
   });
 
 
-  // Vite middleware (initialized concurrently so port 3000 binds immediately on startup)
+  // Vite middleware (loaded after port 3000 binds so startup health checks succeed immediately)
+  let initVite: (() => Promise<any>) | null = null;
   if (process.env.NODE_ENV !== "production") {
-    let viteMiddleware: any = null;
-    const viteReadyPromise = createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: false,
-      },
-      appType: "spa",
-    })
-      .then((vite) => {
-        viteMiddleware = vite.middlewares;
-        return vite;
-      })
-      .catch((err) => {
-        console.error("Failed to initialize Vite middleware:", err);
-        throw err;
-      });
+    let viteServerPromise: Promise<any> | null = null;
+    initVite = () => {
+      if (!viteServerPromise) {
+        viteServerPromise = import("vite")
+          .then(({ createServer: createViteServer }) =>
+            createViteServer({
+              server: {
+                middlewareMode: true,
+                hmr: false,
+                ws: false,
+              },
+              appType: "spa",
+            })
+          )
+          .catch((err) => {
+            viteServerPromise = null;
+            console.error("Failed to initialize Vite middleware:", err);
+            throw err;
+          });
+      }
+      return viteServerPromise;
+    };
 
     app.use(async (req, res, next) => {
       try {
-        if (!viteMiddleware) {
-          await viteReadyPromise;
-        }
-        return viteMiddleware(req, res, next);
+        const vite = await initVite!();
+        return vite.middlewares(req, res, next);
       } catch (err) {
         return next(err);
       }
@@ -262,6 +266,9 @@ async function startServer() {
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    if (initVite) {
+      initVite().catch(() => {});
+    }
   });
 }
 

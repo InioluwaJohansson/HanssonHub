@@ -1012,7 +1012,8 @@ export interface SendMessageDto {
   content?: string;
   type?: MessageType;
   attachments?: MessageAttachmentDto[];
-  replyToMessageId?: number;
+  replyToMessageId?: number | null;
+  replyMessageId?: number | null;
 }
 
 export interface EditMessageDto {
@@ -1036,7 +1037,9 @@ export interface MessageDto {
   isDeleted: boolean;
   sentAt: string; // ISO string
   attachments: MessageAttachmentDto[];
-  replyToId?: number;
+  replyMessageId?: number | null;
+  replyToMessageId?: number | null;
+  replyToId?: number | null;
   replyTo?: MessageDto;
 }
 
@@ -1072,6 +1075,8 @@ export interface RealtimeMessageDto {
   type: MessageType;
   sentAt: string; // ISO string
   attachments: MessageAttachmentDto[];
+  replyMessageId?: number | null;
+  replyToMessageId?: number | null;
 }
 
 export interface TypingDto {

@@ -38,21 +38,8 @@ import { ScrollArea } from './ui/scroll-area';
 import { Separator } from './ui/separator';
 import { motion, AnimatePresence } from 'motion/react';
 import { UserProfile, Room, Section } from '../types';
-import { API_BASE_URL } from '../config';
-
-const getFullImageUrl = (url: string | null | undefined): string | undefined => {
-  if (!url) return undefined;
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
-    return url;
-  }
-  const cleanUrl = url.startsWith('/') ? url.slice(1) : url;
-  const baseDomain = API_BASE_URL.replace(/\/Home_Security$/, '').replace(/\/$/, '');
-  
-  if (cleanUrl.startsWith('storage/')) {
-    return `${baseDomain}/${cleanUrl}`;
-  }
-  return `${baseDomain}/storage/${cleanUrl}`;
-};
+import { getFullImageUrl } from '../utils/fileAccess';
+import { AuthImg } from './AuthMedia';
 
 export type NavView = 
   | 'dashboard' 
@@ -268,7 +255,7 @@ export function Sidebar({ activeView, onViewChange, rooms, sections, userProfile
         >
           <div className="h-8 w-8 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200/80 flex items-center justify-center overflow-hidden shrink-0 font-bold text-xs tracking-wider uppercase shadow-2xs">
             {userProfile?.getPersonDetailsDto?.imageUrl?.trim() ? (
-              <img src={getFullImageUrl(userProfile?.getPersonDetailsDto?.imageUrl) || undefined} alt="Profile" className="h-full w-full object-cover" />
+              <AuthImg src={getFullImageUrl(userProfile?.getPersonDetailsDto?.imageUrl) || undefined} alt="Profile" className="h-full w-full object-cover" />
             ) : (
               userInitials
             )}

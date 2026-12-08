@@ -33,20 +33,29 @@ import { DynamicParticleSphere } from './DynamicParticleSphere';
 import api from '../api/client';
 import { RememberedUsersManager, RememberedUser } from '../utils/rememberedUsers';
 import { clearBrowserId, extractBrowserId, setBrowserId } from '../utils/browserId';
+import { getFullImageUrl } from '../utils/fileAccess';
+import { useAuthenticatedMediaUrl } from './AuthMedia';
 
-const getFullImageUrl = (url: string | null | undefined): string | undefined => {
-  if (!url) return undefined;
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('data:')) {
-    return url;
+function RememberedUserAvatar({ user }: { user: RememberedUser }) {
+  const [hasError, setHasError] = useState(false);
+  const resolvedAvatar = useAuthenticatedMediaUrl(
+    user.cachedAvatarDataUrl?.trim() || (user.imageUrl?.trim() ? getFullImageUrl(user.imageUrl) : undefined)
+  );
+
+  if (!resolvedAvatar || hasError) {
+    return <User className="h-14 w-14 text-slate-400 dark:text-zinc-500" />;
   }
-  const cleanUrl = url.startsWith('/') ? url.slice(1) : url;
-  const baseDomain = API_BASE_URL.replace(/\/Home_Security$/, '').replace(/\/$/, '');
-  
-  if (cleanUrl.startsWith('storage/')) {
-    return `${baseDomain}/${cleanUrl}`;
-  }
-  return `${baseDomain}/storage/${cleanUrl}`;
-};
+
+  return (
+    <img
+      src={resolvedAvatar}
+      alt={user.name}
+      className="h-full w-full object-cover rounded-full"
+      referrerPolicy="no-referrer"
+      onError={() => setHasError(true)}
+    />
+  );
+}
 
 interface LoginScreenProps {
   onLoginSuccess: (userData: GetUserDto, token: string) => void;
@@ -366,16 +375,7 @@ export function LoginScreen({ onLoginSuccess, theme, toggleTheme }: LoginScreenP
 
                 {/* Big Image with 1px light border around it */}
                 <div className="h-32 w-32 rounded-full border border-slate-200 dark:border-zinc-700 flex items-center justify-center overflow-hidden bg-slate-50 dark:bg-zinc-800 shadow-xs group-hover:scale-105 transition-transform duration-300">
-                  {user.imageUrl?.trim() ? (
-                    <img
-                      src={getFullImageUrl(user.imageUrl) || undefined}
-                      alt={user.name}
-                      className="h-full w-full object-cover rounded-full"
-                      referrerPolicy="no-referrer"
-                    />
-                  ) : (
-                    <User className="h-14 w-14 text-slate-400 dark:text-zinc-500" />
-                  )}
+                  <RememberedUserAvatar user={user} />
                 </div>
 
                 {/* Name & username stacked below the image */}

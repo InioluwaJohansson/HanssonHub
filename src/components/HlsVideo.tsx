@@ -1,68 +1,126 @@
 import React from 'react';
 import Hls from 'hls.js';
+import { useAuthenticatedMediaState } from './AuthMedia';
+import { FilePriority } from '../utils/fileAccess';
+
+export interface HlsVideoMediaState {
+  isLoading: boolean;
+  hasError: boolean;
+  retry: () => void;
+}
 
 export interface HlsVideoProps extends React.VideoHTMLAttributes<HTMLVideoElement> {
   src?: string;
+  mimeTypeHint?: string;
+  onMediaStateChange?: (state: HlsVideoMediaState) => void;
 }
 
 export const HlsVideo = React.forwardRef<HTMLVideoElement, HlsVideoProps>(
-  ({ src, ...props }, ref) => {
+  ({ src, mimeTypeHint, onMediaStateChange, autoPlay, ...props }, ref) => {
     const localRef = React.useRef<HTMLVideoElement | null>(null);
+    const onStateChangeRef = React.useRef(onMediaStateChange);
+    onStateChangeRef.current = onMediaStateChange;
+
+    const {
+      url: effectiveSrc,
+      isLoading,
+      hasError,
+      retry,
+    } = useAuthenticatedMediaState(src, {
+      priority: FilePriority.CRITICAL,
+      mimeTypeHint,
+    });
+
+    React.useEffect(() => {
+      onStateChangeRef.current?.({
+        isLoading,
+        hasError,
+        retry: () => {
+          void retry(FilePriority.CRITICAL);
+        },
+      });
+    }, [isLoading, hasError, retry]);
 
     React.useEffect(() => {
       const video = localRef.current;
       if (!video) return;
 
       let hls: Hls | null = null;
+      let cancelled = false;
 
-      if (src) {
-        const isHls = src.includes('.m3u8') || src.includes('.m3u') || src.includes('m3u8') || src.startsWith('blob:');
-        
-        if (isHls && Hls.isSupported()) {
-          hls = new Hls({
-            maxMaxBufferLength: 10,
-            enableWorker: true,
-            lowLatencyMode: true,
-          });
-          hls.loadSource(src);
-          hls.attachMedia(video);
-          
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (props.autoPlay) {
-              video.play().catch(err => {
-                console.log('Autoplay prevented or failed:', err);
-              });
-            }
-          });
+      if (!effectiveSrc) {
+        video.pause();
+        video.removeAttribute('src');
+        video.load();
+        return;
+      }
 
-          hls.on(Hls.Events.ERROR, (event, data) => {
-            if (data.fatal) {
-              switch (data.type) {
-                case Hls.ErrorTypes.NETWORK_ERROR:
-                  hls?.startLoad();
-                  break;
-                case Hls.ErrorTypes.MEDIA_ERROR:
-                  hls?.recoverMediaError();
-                  break;
-                default:
-                  hls?.destroy();
-                  break;
-              }
+      const rawSrcHint = (src || '').toLowerCase();
+      const effLower = effectiveSrc.toLowerCase();
+      const isHls =
+        effLower.includes('.m3u8') ||
+        effLower.includes('.m3u') ||
+        effLower.includes('m3u8') ||
+        (!effLower.startsWith('blob:') &&
+          (rawSrcHint.includes('.m3u8') || rawSrcHint.includes('.m3u')));
+
+      const attemptAutoPlay = () => {
+        if (!autoPlay || cancelled) return;
+        video.play().catch((err) => {
+          console.log('Autoplay prevented or deferred:', err);
+        });
+      };
+
+      if (isHls && Hls.isSupported()) {
+        hls = new Hls({
+          maxMaxBufferLength: 10,
+          enableWorker: true,
+          lowLatencyMode: true,
+        });
+        hls.loadSource(effectiveSrc);
+        hls.attachMedia(video);
+
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          attemptAutoPlay();
+        });
+
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (data.fatal) {
+            switch (data.type) {
+              case Hls.ErrorTypes.NETWORK_ERROR:
+                hls?.startLoad();
+                break;
+              case Hls.ErrorTypes.MEDIA_ERROR:
+                hls?.recoverMediaError();
+                break;
+              default:
+                hls?.destroy();
+                break;
             }
-          });
-        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-          video.src = src;
-        } else {
-          video.src = src;
-        }
+          }
+        });
+      } else {
+        video.src = effectiveSrc;
+        video.load();
+        const handleCanPlay = () => {
+          attemptAutoPlay();
+        };
+        video.addEventListener('canplay', handleCanPlay, { once: true });
+        attemptAutoPlay();
+
+        return () => {
+          cancelled = true;
+          video.removeEventListener('canplay', handleCanPlay);
+        };
       }
 
       return () => {
+        cancelled = true;
         if (hls) {
           hls.destroy();
         }
       };
-    }, [src, props.autoPlay]);
+    }, [effectiveSrc, src, autoPlay]);
 
     return (
       <video
@@ -76,7 +134,8 @@ export const HlsVideo = React.forwardRef<HTMLVideoElement, HlsVideoProps>(
             }
           }
         }}
-        src={src || undefined}
+        src={effectiveSrc || undefined}
+        autoPlay={autoPlay}
         {...props}
       />
     );

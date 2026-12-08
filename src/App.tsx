@@ -112,6 +112,18 @@ import { apiFetch } from './api/client';
 import { clearBrowserId, extractBrowserId, setBrowserId } from './utils/browserId';
 import { ScrollArea } from './components/ui/scroll-area';
 import { HlsVideo } from './components/HlsVideo';
+import { AuthImg, AuthVideo, useAuthenticatedMediaState, useAuthenticatedMediaUrl } from './components/AuthMedia';
+import {
+  getFullImageUrl,
+  fetchAuthenticatedFileForDownload,
+  fetchFileAsDataUrl,
+  clearAuthenticatedFileCache,
+  FilePriority,
+  inferMimeTypeFromAttachment,
+  prefetchChatMedia,
+  resolveAuthenticatedFileObjectUrl,
+  setActiveChatMediaScope,
+} from './utils/fileAccess';
 import { WaterTank } from './components/WaterTank';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
@@ -360,22 +372,6 @@ const dataURLtoFile = (dataurl: string, filename: string): File => {
     u8arr[n] = bstr.charCodeAt(n);
   }
   return new File([u8arr], filename, { type: mime });
-};
-
-const getFullImageUrl = (url: string | null | undefined): string | undefined => {
-  if (!url) return undefined;
-  // Normalize backslashes to forward slashes first
-  const normalizedUrl = url.replace(/\\/g, '/');
-  if (normalizedUrl.startsWith('http://') || normalizedUrl.startsWith('https://') || normalizedUrl.startsWith('data:')) {
-    return normalizedUrl;
-  }
-  const cleanUrl = normalizedUrl.startsWith('/') ? normalizedUrl.slice(1) : normalizedUrl;
-  const baseDomain = API_BASE_URL.replace(/\/Home_Security$/, '').replace(/\/$/, '');
-  
-  if (cleanUrl.startsWith('storage/')) {
-    return `${baseDomain}/${cleanUrl}`;
-  }
-  return `${baseDomain}/storage/${cleanUrl}`;
 };
 
 const NoItems = ({ icon: Icon = Info, message = "No items found." }: { icon?: any, message?: string }) => (
@@ -1013,6 +1009,27 @@ const normalizeMessage = (msg: any): MessageDto => {
     };
   });
 
+  const nestedReply = msg.replyTo ?? msg.ReplyTo ?? msg.replyToMessage ?? msg.ReplyToMessage;
+  const resolvedReplyId = (() => {
+    let replyToIdValue =
+      msg.replyMessageId ??
+      msg.ReplyMessageId ??
+      msg.replyToMessageId ??
+      msg.ReplyToMessageId ??
+      msg.replyToId ??
+      msg.ReplyToId ??
+      msg.referenceId ??
+      msg.ReferenceId;
+    if (!replyToIdValue && nestedReply) {
+      replyToIdValue = nestedReply.id ?? nestedReply.Id;
+    }
+    if (replyToIdValue !== undefined && replyToIdValue !== null && replyToIdValue !== '' && replyToIdValue !== 0 && replyToIdValue !== '0') {
+      const parsed = Number(replyToIdValue);
+      return !isNaN(parsed) && parsed > 0 ? parsed : undefined;
+    }
+    return undefined;
+  })();
+
   return {
     ...msg,
     id: idValue,
@@ -1026,23 +1043,10 @@ const normalizeMessage = (msg: any): MessageDto => {
     attachments: normalizedAtts,
     senderName: msg.senderName ?? msg.SenderName,
     senderProfileImage: msg.senderProfileImage ?? msg.SenderProfileImage,
-    replyTo: (() => {
-      const nested = msg.replyTo ?? msg.ReplyTo ?? msg.replyToMessage ?? msg.ReplyToMessage;
-      return nested ? normalizeMessage(nested) : undefined;
-    })(),
-    replyToId: (() => {
-      let replyToIdValue = msg.replyToId ?? msg.ReplyToId ?? msg.replyToMessageId ?? msg.ReplyToMessageId ?? msg.referenceId ?? msg.ReferenceId;
-      if (!replyToIdValue) {
-        const nested = msg.replyTo ?? msg.ReplyTo ?? msg.replyToMessage ?? msg.ReplyToMessage;
-        if (nested) {
-          replyToIdValue = nested.id ?? nested.Id;
-        }
-      }
-      if (replyToIdValue !== undefined && replyToIdValue !== null && replyToIdValue !== 0 && replyToIdValue !== '0') {
-        return replyToIdValue;
-      }
-      return undefined;
-    })()
+    replyTo: nestedReply ? normalizeMessage(nestedReply) : undefined,
+    replyMessageId: resolvedReplyId,
+    replyToMessageId: resolvedReplyId,
+    replyToId: resolvedReplyId,
   };
 };
 
@@ -1051,15 +1055,15 @@ const buildMessageFormData = (sendDto: SendMessageDto): FormData => {
   const chatIdValue = sendDto.chatId ?? 0;
   const contentValue = sendDto.content ?? '';
   const typeValue = mapFrontendTypeToBackend(sendDto.type ?? MessageType.Text);
-  const replyToIdValue = sendDto.replyToMessageId ?? 0;
+  const rawReplyId = sendDto.replyToMessageId ?? sendDto.replyMessageId;
+  const numericReplyId = rawReplyId !== undefined && rawReplyId !== null ? Number(rawReplyId) : undefined;
 
   // Append only camelCase (lowercase first letter) parameters to avoid duplicates
   formData.append('chatId', chatIdValue.toString());
   formData.append('content', contentValue);
   formData.append('type', typeValue.toString());
-  formData.append('replyToMessageId', replyToIdValue.toString());
-  if (replyToIdValue) {
-    formData.append('replyToId', replyToIdValue.toString());
+  if (numericReplyId !== undefined && !isNaN(numericReplyId) && numericReplyId > 0) {
+    formData.append('replyToMessageId', numericReplyId.toString());
   }
   
   const atts = sendDto.attachments ?? [];
@@ -1148,41 +1152,42 @@ const formatLastMessageAttachmentsText = (attachments: any[]): string => {
   return `📎 ${total} attachments`;
 };
 
-const handleDownloadFile = async (e: React.MouseEvent, url: string, fileName: string) => {
+const handleDownloadFile = async (
+  e: React.MouseEvent,
+  url: string,
+  fileName: string,
+  mimeTypeHint?: string
+): Promise<boolean> => {
   e.stopPropagation();
   e.preventDefault();
   try {
-    if (url.startsWith('data:')) {
+    const resolvedUrl = getFullImageUrl(url) || url;
+    if (resolvedUrl.startsWith('data:')) {
       const link = document.createElement('a');
-      link.href = url;
+      link.href = resolvedUrl;
       link.download = fileName || 'download';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      return;
+      return true;
     }
 
-    const res = await fetch(url, {
-      referrerPolicy: 'strict-origin-when-cross-origin',
-    });
-    const blob = await res.blob();
-    const blobUrl = URL.createObjectURL(blob);
+    const { objectUrl, fileName: finalFileName, shouldRevoke } =
+      await fetchAuthenticatedFileForDownload(resolvedUrl, fileName, mimeTypeHint);
     const link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = fileName || 'download';
+    link.href = objectUrl;
+    link.download = finalFileName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
-    URL.revokeObjectURL(blobUrl);
+    if (shouldRevoke) {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 30000);
+    }
+    return true;
   } catch (err) {
-    console.error('Failed to download file directly, falling back to link click', err);
-    const fallbackLink = document.createElement('a');
-    fallbackLink.href = url;
-    fallbackLink.target = '_blank';
-    fallbackLink.rel = 'noopener noreferrer';
-    document.body.appendChild(fallbackLink);
-    fallbackLink.click();
-    document.body.removeChild(fallbackLink);
+    console.error('Failed to download file:', err);
+    toast.error('Failed to download file.');
+    return false;
   }
 };
 
@@ -1220,32 +1225,206 @@ export const formatRelativeTime = (dateInput: string | Date | number): string =>
   return `${diffInYears} ${diffInYears === 1 ? 'year' : 'years'} ago`;
 };
 
-const WhatsAppMediaGrid = ({ media, onMediaClick }: { media: any[]; onMediaClick: (url: string, isVideo: boolean) => void }) => {
+const ChatGridMediaItem: React.FC<{
+  att: any;
+  scopeKey?: string;
+  standaloneVideo?: boolean;
+  onClick?: () => void;
+  overlay?: React.ReactNode;
+}> = ({
+  att,
+  scopeKey,
+  standaloneVideo = false,
+  onClick,
+  overlay,
+}) => {
+  const fullUrl = getFullImageUrl(att.filePath) || undefined;
+  const isVideo =
+    att.type === MessageType.Video ||
+    att.contentType?.startsWith('video/') ||
+    att.filePath?.toLowerCase().endsWith('.mp4') ||
+    att.filePath?.toLowerCase().endsWith('.webm') ||
+    att.filePath?.toLowerCase().endsWith('.mov');
+  const mimeTypeHint = inferMimeTypeFromAttachment(
+    att.fileName,
+    att.contentType,
+    isVideo ? 'video' : 'image'
+  );
+  const priority = isVideo ? FilePriority.CHAT_MEDIA : FilePriority.CHAT_IMAGE;
+  const { url: resolvedSrc, isLoading, hasError, retry } = useAuthenticatedMediaState(fullUrl, {
+    priority,
+    mimeTypeHint,
+    scopeKey,
+  });
+
+  const handleTileClick = () => {
+    if (fullUrl) {
+      void resolveAuthenticatedFileObjectUrl(fullUrl, {
+        priority: FilePriority.CRITICAL,
+        mimeTypeHint,
+        scopeKey,
+      });
+    }
+    onClick?.();
+  };
+
+  if (standaloneVideo && isVideo) {
+    return (
+      <div className="relative rounded-lg overflow-hidden max-w-full min-h-[140px] bg-black/10 flex items-center justify-center">
+        <AuthVideo
+          src={fullUrl}
+          priority={FilePriority.CHAT_MEDIA}
+          mimeTypeHint={mimeTypeHint}
+          scopeKey={scopeKey}
+          controls
+          playsInline
+          preload="auto"
+          onPlay={() => {
+            if (fullUrl) {
+              void resolveAuthenticatedFileObjectUrl(fullUrl, {
+                priority: FilePriority.CRITICAL,
+                mimeTypeHint,
+                scopeKey,
+              });
+            }
+          }}
+          className="w-full rounded-md shadow-sm max-h-[300px] object-cover bg-black/5"
+        />
+        {isLoading && !resolvedSrc && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
+            <Loader2 className="h-6 w-6 animate-spin text-white" />
+          </div>
+        )}
+        {hasError && !resolvedSrc && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void retry(FilePriority.CRITICAL);
+            }}
+            className="absolute inset-0 flex flex-col items-center justify-center bg-black/40 text-white text-xs font-semibold gap-1 cursor-pointer"
+          >
+            <RefreshCw className="h-5 w-5" />
+            <span>Tap to load video</span>
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="relative w-full h-full overflow-hidden cursor-pointer bg-black/5"
+      onClick={handleTileClick}
+    >
+      {isVideo ? (
+        <div className="relative w-full h-full">
+          <AuthVideo
+            src={fullUrl}
+            priority={priority}
+            mimeTypeHint={mimeTypeHint}
+            scopeKey={scopeKey}
+            playsInline
+            preload="metadata"
+            className="w-full h-full object-cover bg-black/5"
+          />
+          <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+            {isLoading && !resolvedSrc ? (
+              <Loader2 className="h-6 w-6 animate-spin text-white" />
+            ) : (
+              <Play className="h-6 w-6 text-white fill-white" />
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          <AuthImg
+            src={fullUrl}
+            priority={priority}
+            mimeTypeHint={mimeTypeHint}
+            scopeKey={scopeKey}
+            alt={att.fileName || "Image"}
+            className={
+              overlay
+                ? "w-full h-full object-cover hover:scale-102 transition-transform duration-200"
+                : "w-full h-full object-cover hover:opacity-95 transition-opacity"
+            }
+            referrerPolicy="no-referrer"
+          />
+          {isLoading && !resolvedSrc && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/10 pointer-events-none">
+              <Loader2 className="h-5 w-5 animate-spin text-slate-600 dark:text-zinc-200" />
+            </div>
+          )}
+        </>
+      )}
+      {hasError && !resolvedSrc && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            void retry(FilePriority.CRITICAL);
+          }}
+          className="absolute inset-0 flex items-center justify-center bg-black/30 text-white text-xs font-medium cursor-pointer"
+        >
+          <RefreshCw className="h-4 w-4" />
+        </button>
+      )}
+      {overlay}
+    </div>
+  );
+};
+
+const WhatsAppMediaGrid = ({
+  media,
+  onMediaClick,
+  chatId,
+}: {
+  media: any[];
+  onMediaClick: (url: string, isVideo: boolean) => void;
+  chatId?: number | null;
+}) => {
   const totalCount = media.length;
   if (totalCount === 0) return null;
+  const scopeKey = chatId ? `chat:${chatId}` : undefined;
 
   if (totalCount === 1) {
     const att = media[0];
     const fullUrl = getFullImageUrl(att.filePath) || undefined;
-    const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
+    const isVideo =
+      att.type === MessageType.Video ||
+      att.contentType?.startsWith('video/') ||
+      att.filePath?.toLowerCase().endsWith('.mp4') ||
+      att.filePath?.toLowerCase().endsWith('.webm');
     if (isVideo) {
       return (
-        <div className="rounded-lg overflow-hidden max-w-full">
-          <video 
-            src={fullUrl} 
-            controls 
-            className="w-full rounded-md shadow-sm max-h-[300px] object-cover bg-black/5" 
-          />
-        </div>
+        <ChatGridMediaItem
+          att={att}
+          scopeKey={scopeKey}
+          standaloneVideo
+        />
       );
     } else {
+      const mimeTypeHint = inferMimeTypeFromAttachment(att.fileName, att.contentType, 'image');
       return (
         <div className="rounded-lg overflow-hidden max-w-full">
-          <img 
-            src={fullUrl} 
-            alt={att.fileName || "Image"} 
+          <AuthImg
+            src={fullUrl}
+            priority={FilePriority.CHAT_IMAGE}
+            mimeTypeHint={mimeTypeHint}
+            scopeKey={scopeKey}
+            alt={att.fileName || "Image"}
             className="w-full h-auto max-h-[300px] object-cover rounded-md hover:opacity-95 transition-opacity cursor-pointer shadow-sm bg-black/5"
-            onClick={() => onMediaClick(fullUrl || "", false)}
+            onClick={() => {
+              if (fullUrl) {
+                void resolveAuthenticatedFileObjectUrl(fullUrl, {
+                  priority: FilePriority.CRITICAL,
+                  mimeTypeHint,
+                  scopeKey,
+                });
+              }
+              onMediaClick(fullUrl || "", false);
+            }}
             referrerPolicy="no-referrer"
           />
         </div>
@@ -1261,18 +1440,12 @@ const WhatsAppMediaGrid = ({ media, onMediaClick }: { media: any[]; onMediaClick
           const fullUrl = getFullImageUrl(att.filePath) || undefined;
           const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
           return (
-            <div key={idx} className="relative w-full h-full overflow-hidden cursor-pointer" onClick={() => onMediaClick(fullUrl || "", isVideo)}>
-              {isVideo ? (
-                <div className="relative w-full h-full">
-                  <video src={fullUrl} className="w-full h-full object-cover bg-black/5" />
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-                    <Play className="h-6 w-6 text-white fill-white" />
-                  </div>
-                </div>
-              ) : (
-                <img src={fullUrl} className="w-full h-full object-cover hover:scale-102 transition-transform duration-200" referrerPolicy="no-referrer" />
-              )}
-            </div>
+            <ChatGridMediaItem
+              key={idx}
+              att={att}
+              scopeKey={scopeKey}
+              onClick={() => onMediaClick(fullUrl || "", isVideo)}
+            />
           );
         })}
       </div>
@@ -1289,18 +1462,12 @@ const WhatsAppMediaGrid = ({ media, onMediaClick }: { media: any[]; onMediaClick
             const fullUrl = getFullImageUrl(att.filePath) || undefined;
             const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
             return (
-              <div key={idx} className="relative w-full h-full overflow-hidden cursor-pointer" onClick={() => onMediaClick(fullUrl || "", isVideo)}>
-                {isVideo ? (
-                  <div className="relative w-full h-full">
-                    <video src={fullUrl} className="w-full h-full object-cover bg-black/5" />
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-                      <Play className="h-6 w-6 text-white fill-white" />
-                    </div>
-                  </div>
-                ) : (
-                  <img src={fullUrl} className="w-full h-full object-cover hover:scale-102 transition-transform duration-200" referrerPolicy="no-referrer" />
-                )}
-              </div>
+              <ChatGridMediaItem
+                key={idx}
+                att={att}
+                scopeKey={scopeKey}
+                onClick={() => onMediaClick(fullUrl || "", isVideo)}
+              />
             );
           })}
         </div>
@@ -1310,17 +1477,12 @@ const WhatsAppMediaGrid = ({ media, onMediaClick }: { media: any[]; onMediaClick
           const fullUrl = getFullImageUrl(att.filePath) || undefined;
           const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
           return (
-            <div className="relative w-full h-[48%] overflow-hidden cursor-pointer" onClick={() => onMediaClick(fullUrl || "", isVideo)}>
-              {isVideo ? (
-                <div className="relative w-full h-full">
-                  <video src={fullUrl} className="w-full h-full object-cover bg-black/5" />
-                  <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-                    <Play className="h-6 w-6 text-white fill-white" />
-                  </div>
-                </div>
-              ) : (
-                <img src={fullUrl} className="w-full h-full object-cover hover:scale-102 transition-transform duration-200" referrerPolicy="no-referrer" />
-              )}
+            <div className="relative w-full h-[48%] overflow-hidden">
+              <ChatGridMediaItem
+                att={att}
+                scopeKey={scopeKey}
+                onClick={() => onMediaClick(fullUrl || "", isVideo)}
+              />
             </div>
           );
         })()}
@@ -1339,24 +1501,19 @@ const WhatsAppMediaGrid = ({ media, onMediaClick }: { media: any[]; onMediaClick
         const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
         const isLastItem = idx === 3;
         return (
-          <div key={idx} className="relative w-full h-full overflow-hidden cursor-pointer" onClick={() => onMediaClick(fullUrl || "", isVideo)}>
-            {isVideo ? (
-              <div className="relative w-full h-full">
-                <video src={fullUrl} className="w-full h-full object-cover bg-black/5" />
-                <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-                  <Play className="h-6 w-6 text-white fill-white" />
+          <ChatGridMediaItem
+            key={idx}
+            att={att}
+            scopeKey={scopeKey}
+            onClick={() => onMediaClick(fullUrl || "", isVideo)}
+            overlay={
+              isLastItem && remainingCount > 0 ? (
+                <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center text-white font-bold text-lg select-none">
+                  +{remainingCount + 1}
                 </div>
-              </div>
-            ) : (
-              <img src={fullUrl} className="w-full h-full object-cover hover:scale-102 transition-transform duration-200" referrerPolicy="no-referrer" />
-            )}
-            
-            {isLastItem && remainingCount > 0 && (
-              <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center text-white font-bold text-lg select-none">
-                +{remainingCount + 1}
-              </div>
-            )}
-          </div>
+              ) : undefined
+            }
+          />
         );
       })}
     </div>
@@ -1414,18 +1571,35 @@ const CustomAudioPlayer = ({
   fileName = "Audio Message",
   isSending = false,
   progress = 0,
-  initialText = ""
+  initialText = "",
+  mimeTypeHint,
+  scopeKey,
 }: { 
   src?: string | null; 
   fileName?: string;
   isSending?: boolean;
   progress?: number;
   initialText?: string;
+  mimeTypeHint?: string;
+  scopeKey?: string;
 }) => {
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const pendingPlayRef = React.useRef(false);
+  const effectiveMimeHint = mimeTypeHint || inferMimeTypeFromAttachment(fileName, undefined, 'audio');
+  const {
+    url: resolvedAudioSrc,
+    isLoading: isAudioLoading,
+    hasError: hasAudioError,
+    retry: retryAudioFetch,
+  } = useAuthenticatedMediaState(src, {
+    priority: FilePriority.CHAT_MEDIA,
+    mimeTypeHint: effectiveMimeHint,
+    scopeKey,
+  });
 
   const [isPlaying, setIsPlaying] = React.useState(false);
+  const [isWaitingToPlay, setIsWaitingToPlay] = React.useState(false);
   const [currentTime, setCurrentTime] = React.useState(0);
   const [duration, setDuration] = React.useState(0);
   const [playbackRate, setPlaybackRate] = React.useState(1);
@@ -1448,6 +1622,23 @@ const CustomAudioPlayer = ({
     };
   }, []);
 
+  const startPlayback = React.useCallback((audio: HTMLAudioElement) => {
+    if (currentlyPlayingAudioRef.current && currentlyPlayingAudioRef.current !== audio) {
+      currentlyPlayingAudioRef.current.pause();
+    }
+    currentlyPlayingAudioRef.current = audio;
+    audio.play().then(() => {
+      setIsPlaying(true);
+      setIsWaitingToPlay(false);
+      pendingPlayRef.current = false;
+    }).catch((err) => {
+      console.error("Audio playback failed:", err);
+      setIsWaitingToPlay(false);
+      pendingPlayRef.current = false;
+      toast.error("Unable to play audio");
+    });
+  }, []);
+
   React.useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -1459,36 +1650,40 @@ const CustomAudioPlayer = ({
     audio.playbackRate = 1;
     audio.volume = 1.0;
     audio.preload = "auto";
-    if (!isSending && src) {
+    if (!isSending && resolvedAudioSrc) {
       audio.load();
+      if (pendingPlayRef.current) {
+        startPlayback(audio);
+      }
     }
-  }, [src, isSending]);
+  }, [resolvedAudioSrc, isSending, startPlayback]);
 
-  const handlePlayPause = (e: React.MouseEvent) => {
+  const handlePlayPause = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!src) {
-      toast.error("Audio is not available yet");
-      return;
-    }
     const audio = audioRef.current;
     if (!audio) return;
 
     if (isPlaying) {
+      pendingPlayRef.current = false;
+      setIsWaitingToPlay(false);
       audio.pause();
       setIsPlaying(false);
-    } else {
-      if (currentlyPlayingAudioRef.current && currentlyPlayingAudioRef.current !== audio) {
-        currentlyPlayingAudioRef.current.pause();
-      }
-      
-      currentlyPlayingAudioRef.current = audio;
-      
-      audio.play().then(() => {
-        setIsPlaying(true);
-      }).catch(err => {
-        console.error("Audio playback failed:", err);
-      });
+      return;
     }
+
+    if (!resolvedAudioSrc || hasAudioError) {
+      pendingPlayRef.current = true;
+      setIsWaitingToPlay(true);
+      const freshUrl = await retryAudioFetch(FilePriority.CRITICAL);
+      if (!freshUrl) {
+        pendingPlayRef.current = false;
+        setIsWaitingToPlay(false);
+        toast.error("Audio is unavailable or failed to load");
+      }
+      return;
+    }
+
+    startPlayback(audio);
   };
 
   const handleTimeUpdate = () => {
@@ -1498,13 +1693,22 @@ const CustomAudioPlayer = ({
   };
 
   const handleLoadedMetadata = () => {
-    if (audioRef.current) {
-      setDuration(audioRef.current.duration || 0);
+    const d = audioRef.current?.duration;
+    if (d && isFinite(d) && d > 0) {
+      setDuration(d);
+    }
+  };
+
+  const handleDurationChange = () => {
+    const d = audioRef.current?.duration;
+    if (d && isFinite(d) && d > 0) {
+      setDuration(d);
     }
   };
 
   const handleAudioEnded = () => {
     setIsPlaying(false);
+    setIsWaitingToPlay(false);
     setCurrentTime(0);
   };
 
@@ -1529,15 +1733,19 @@ const CustomAudioPlayer = ({
   };
 
   const performTranscription = async () => {
-    if (!src || (transcriptionText && transcriptionText !== "Unable to transcribe message") || isTranscribing) return;
+    const targetAudioUrl = resolvedAudioSrc || (src ? getFullImageUrl(src) || src : undefined);
+    if (!targetAudioUrl || (transcriptionText && transcriptionText !== "Unable to transcribe message") || isTranscribing) return;
 
     setIsTranscribing(true);
     try {
+      const payloadAudioUrl = targetAudioUrl.startsWith('data:')
+        ? targetAudioUrl
+        : (await fetchFileAsDataUrl(targetAudioUrl, undefined, effectiveMimeHint)) || targetAudioUrl;
       const res = await fetch("/api/transcribe", {
         method: "POST",
         referrerPolicy: "strict-origin-when-cross-origin",
         headers: { "Content-Type": "application/json", "Accept": "application/json" },
-        body: JSON.stringify({ audioUrl: src })
+        body: JSON.stringify({ audioUrl: payloadAudioUrl })
       });
       const data = await res.json();
       if (data && data.text && data.text.trim()) {
@@ -1588,9 +1796,10 @@ const CustomAudioPlayer = ({
     >
       <audio 
         ref={audioRef} 
-        src={src || undefined} 
+        src={resolvedAudioSrc || undefined} 
         onTimeUpdate={handleTimeUpdate} 
         onLoadedMetadata={handleLoadedMetadata}
+        onDurationChange={handleDurationChange}
         onEnded={handleAudioEnded}
         onPause={() => setIsPlaying(false)}
         preload="auto"
@@ -1637,7 +1846,9 @@ const CustomAudioPlayer = ({
             onClick={handlePlayPause}
             className="h-10 w-10 rounded-full bg-[#00a884] hover:bg-[#008f72] flex items-center justify-center text-white shrink-0 shadow-sm transition-all active:scale-95 cursor-pointer"
           >
-            {isPlaying ? (
+            {(isWaitingToPlay || (isAudioLoading && !resolvedAudioSrc && pendingPlayRef.current)) ? (
+              <Loader2 className="h-5 w-5 animate-spin text-white" />
+            ) : isPlaying ? (
               <Pause className="h-5 w-5 fill-white text-white" />
             ) : (
               <Play className="h-5 w-5 fill-white text-white translate-x-[1px]" />
@@ -1652,10 +1863,12 @@ const CustomAudioPlayer = ({
             className="flex items-center gap-[3px] h-8 cursor-pointer select-none w-full"
             onClick={(e) => {
               e.stopPropagation();
+              const validDuration = isFinite(duration) && duration > 0 ? duration : 0;
+              if (!validDuration) return;
               const rect = e.currentTarget.getBoundingClientRect();
               const clickX = e.clientX - rect.left;
               const fraction = Math.max(0, Math.min(1, clickX / rect.width));
-              const newTime = fraction * duration;
+              const newTime = fraction * validDuration;
               setCurrentTime(newTime);
               if (audioRef.current) {
                 audioRef.current.currentTime = newTime;
@@ -3478,6 +3691,7 @@ export default function App() {
     } catch (e) {}
 
     const remembered = localStorage.getItem('remembered_users_list');
+    clearAuthenticatedFileCache();
     clearBrowserId();
     void resetSignalRConnection();
     localStorage.clear();
@@ -4229,11 +4443,24 @@ export default function App() {
             if (pDetails) {
               const uName = uDto?.userName || localStorage.getItem('userName') || '';
               if (uName) {
+                const fullAvatarUrl = getFullImageUrl(pDetails.imageUrl);
                 RememberedUsersManager.addUser({
                   name: `${pDetails.firstName || ''} ${pDetails.lastName || ''}`.trim(),
                   username: uName,
                   imageUrl: pDetails.imageUrl || '',
                 });
+                if (fullAvatarUrl) {
+                  fetchFileAsDataUrl(fullAvatarUrl, 512 * 1024).then((cachedAvatarDataUrl) => {
+                    if (cachedAvatarDataUrl) {
+                      RememberedUsersManager.addUser({
+                        name: `${pDetails.firstName || ''} ${pDetails.lastName || ''}`.trim(),
+                        username: uName,
+                        imageUrl: pDetails.imageUrl || '',
+                        cachedAvatarDataUrl,
+                      });
+                    }
+                  });
+                }
               }
             }
           }
@@ -4882,11 +5109,22 @@ export default function App() {
   const [isCameraModalOpen, setIsCameraModalOpen] = React.useState(false);
   const [selectedCamera, setSelectedCamera] = React.useState<Device | null>(null);
   const [playingRecordingPath, setPlayingRecordingPath] = React.useState<string | null>(null);
+  const [isRecordingLoading, setIsRecordingLoading] = React.useState(false);
+  const [recordingLoadError, setRecordingLoadError] = React.useState(false);
+  const recordingRetryRef = React.useRef<(() => void) | null>(null);
+  const [downloadingRecordingPaths, setDownloadingRecordingPaths] = React.useState<Record<string, boolean>>({});
   const [cameraPlaybackOffset, setCameraPlaybackOffset] = React.useState(0);
   const [modalCurrentTime, setModalCurrentTime] = React.useState(new Date());
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [playbackSpeed, setPlaybackSpeed] = React.useState(1);
   const [isRestartingCamera, setIsRestartingCamera] = React.useState(false);
+
+  React.useEffect(() => {
+    setRecordingLoadError(false);
+    if (!playingRecordingPath) {
+      setIsRecordingLoading(false);
+    }
+  }, [playingRecordingPath]);
   const [isScreensaverOpen, setIsScreensaverOpen] = React.useState(false);
   const [expandedScreensaverFeedIndex, setExpandedScreensaverFeedIndex] = React.useState<number | null>(null);
   const [screensaverLayout, setScreensaverLayout] = React.useState<'grid' | 'spotlight' | 'custom'>('grid');
@@ -8125,11 +8363,14 @@ export default function App() {
         const existingIndex = prev.findIndex(m => m.id === msg.id);
         if (existingIndex !== -1) {
           const next = [...prev];
+          const preservedReplyId = msg.replyMessageId ?? msg.replyToMessageId ?? msg.replyToId ?? next[existingIndex].replyMessageId ?? next[existingIndex].replyToMessageId ?? next[existingIndex].replyToId;
           next[existingIndex] = {
             ...next[existingIndex],
             ...msg,
             replyTo: msg.replyTo || next[existingIndex].replyTo,
-            replyToId: msg.replyToId || next[existingIndex].replyToId,
+            replyMessageId: preservedReplyId,
+            replyToMessageId: preservedReplyId,
+            replyToId: preservedReplyId,
             status: 'sent'
           };
           return next;
@@ -8140,11 +8381,14 @@ export default function App() {
           const optIndex = prev.findIndex(m => (m as any).status === 'sending' && m.chatId === msg.chatId && m.content === msg.content);
           if (optIndex !== -1) {
             const next = [...prev];
+            const preservedReplyId = msg.replyMessageId ?? msg.replyToMessageId ?? msg.replyToId ?? next[optIndex].replyMessageId ?? next[optIndex].replyToMessageId ?? next[optIndex].replyToId;
             next[optIndex] = { 
               ...next[optIndex], 
               ...msg, 
               replyTo: msg.replyTo || next[optIndex].replyTo,
-              replyToId: msg.replyToId || next[optIndex].replyToId,
+              replyMessageId: preservedReplyId,
+              replyToMessageId: preservedReplyId,
+              replyToId: preservedReplyId,
               status: 'sent' 
             };
             return next;
@@ -8212,7 +8456,18 @@ export default function App() {
 
     hs.on("MessageEdited", (rawMsg: MessageDto) => {
       const msg = normalizeMessage(rawMsg);
-      setChatMessages(prev => prev.map(m => m.id === msg.id ? { ...m, ...msg, replyTo: msg.replyTo || m.replyTo, replyToId: msg.replyToId || m.replyToId } : m));
+      setChatMessages(prev => prev.map(m => {
+        if (m.id !== msg.id) return m;
+        const preservedReplyId = msg.replyMessageId ?? msg.replyToMessageId ?? msg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
+        return {
+          ...m,
+          ...msg,
+          replyTo: msg.replyTo || m.replyTo,
+          replyMessageId: preservedReplyId,
+          replyToMessageId: preservedReplyId,
+          replyToId: preservedReplyId,
+        };
+      }));
       setChats(prev => prev.map(c => c.id === msg.chatId && c.lastMessage?.id === msg.id ? { ...c, lastMessage: msg } : c));
     });
 
@@ -8817,7 +9072,8 @@ export default function App() {
             thumbnailPath: ''
           }
         ],
-        replyToMessageId: replyingTo?.id || undefined
+        replyToMessageId: replyingTo?.id || undefined,
+        replyMessageId: replyingTo?.id || undefined,
       };
 
       const tempId = Date.now() * -1;
@@ -8833,6 +9089,8 @@ export default function App() {
         isDeleted: false,
         sentAt: new Date().toISOString(),
         attachments: sendDto.attachments!,
+        replyMessageId: replyingTo?.id || undefined,
+        replyToMessageId: replyingTo?.id || undefined,
         replyToId: replyingTo?.id || undefined,
         replyTo: replyingTo || undefined,
         status: 'sending'
@@ -8852,7 +9110,18 @@ export default function App() {
           body: formData
         });
         const savedMsg = normalizeMessage(savedMsgRaw);
-        setChatMessages(prev => prev.map(m => m.id === tempId ? { ...savedMsg, status: 'sent', replyToId: savedMsg.replyToId || m.replyToId, replyTo: savedMsg.replyTo || m.replyTo } : m));
+        setChatMessages(prev => prev.map(m => {
+          if (m.id !== tempId) return m;
+          const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
+          return {
+            ...savedMsg,
+            status: 'sent',
+            replyMessageId: preservedReplyId,
+            replyToMessageId: preservedReplyId,
+            replyToId: preservedReplyId,
+            replyTo: savedMsg.replyTo || m.replyTo
+          };
+        }));
       } catch (err: any) {
         setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
         toast.error('Failed to send voice note: ' + err.message);
@@ -8928,13 +9197,15 @@ export default function App() {
       content: (customDto as SendMessageDto).content,
       type: (customDto as SendMessageDto).type ?? MessageType.Text,
       attachments: (customDto as SendMessageDto).attachments ?? [],
-      replyToMessageId: (customDto as SendMessageDto).replyToMessageId ?? (replyingTo?.id || undefined),
+      replyToMessageId: (customDto as SendMessageDto).replyToMessageId ?? (customDto as SendMessageDto).replyMessageId ?? (replyingTo?.id || undefined),
+      replyMessageId: (customDto as SendMessageDto).replyMessageId ?? (customDto as SendMessageDto).replyToMessageId ?? (replyingTo?.id || undefined),
     } : {
       chatId: activeChatId!,
       content: chatInput,
       type: MessageType.Text,
       attachments: [],
       replyToMessageId: replyingTo?.id || undefined,
+      replyMessageId: replyingTo?.id || undefined,
     };
 
     if (!isRetry && (!chatInput.trim() || activeChatId === null)) return;
@@ -8954,6 +9225,8 @@ export default function App() {
         isDeleted: false,
         sentAt: new Date().toISOString(),
         attachments: [],
+        replyMessageId: replyingTo?.id || undefined,
+        replyToMessageId: replyingTo?.id || undefined,
         replyToId: replyingTo?.id || undefined,
         replyTo: replyingTo || undefined,
         status: 'sending'
@@ -8975,7 +9248,18 @@ export default function App() {
       });
       const savedMsg = normalizeMessage(savedMsgRaw);
       // Replace optimistic message with saved message
-      setChatMessages(prev => prev.map(m => m.id === tempId ? { ...savedMsg, status: 'sent', replyToId: savedMsg.replyToId || m.replyToId, replyTo: savedMsg.replyTo || m.replyTo } : m));
+      setChatMessages(prev => prev.map(m => {
+        if (m.id !== tempId) return m;
+        const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
+        return {
+          ...savedMsg,
+          status: 'sent',
+          replyMessageId: preservedReplyId,
+          replyToMessageId: preservedReplyId,
+          replyToId: preservedReplyId,
+          replyTo: savedMsg.replyTo || m.replyTo
+        };
+      }));
     } catch (err: any) {
       setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
       toast.error('Failed to send message: ' + err.message);
@@ -9040,6 +9324,7 @@ export default function App() {
               type: msgType,
               attachments: [attachment],
               replyToMessageId: replyingTo?.id || undefined,
+              replyMessageId: replyingTo?.id || undefined,
             };
 
             const tempId = (Date.now() + fileIdx) * -1 - Math.floor(Math.random() * 100);
@@ -9055,6 +9340,8 @@ export default function App() {
               isDeleted: false,
               sentAt: new Date().toISOString(),
               attachments: [attachment],
+              replyMessageId: replyingTo?.id || undefined,
+              replyToMessageId: replyingTo?.id || undefined,
               replyToId: replyingTo?.id || undefined,
               replyTo: replyingTo || undefined,
               status: 'sending'
@@ -9076,7 +9363,18 @@ export default function App() {
                 }
               });
               const savedMsg = normalizeMessage(savedMsgRaw);
-              setChatMessages(prev => prev.map(m => m.id === tempId ? { ...savedMsg, status: 'sent', replyToId: savedMsg.replyToId || m.replyToId, replyTo: savedMsg.replyTo || m.replyTo } : m));
+              setChatMessages(prev => prev.map(m => {
+                if (m.id !== tempId) return m;
+                const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
+                return {
+                  ...savedMsg,
+                  status: 'sent',
+                  replyMessageId: preservedReplyId,
+                  replyToMessageId: preservedReplyId,
+                  replyToId: preservedReplyId,
+                  replyTo: savedMsg.replyTo || m.replyTo
+                };
+              }));
             } catch (err: any) {
               setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
               toast.error(`Failed to send ${file.name}: ` + err.message);
@@ -9153,6 +9451,7 @@ export default function App() {
         type: msgType,
         attachments: attachments,
         replyToMessageId: replyingTo?.id || undefined,
+        replyMessageId: replyingTo?.id || undefined,
       };
 
       const tempId = Date.now() * -1;
@@ -9168,6 +9467,8 @@ export default function App() {
         isDeleted: false,
         sentAt: new Date().toISOString(),
         attachments: attachments,
+        replyMessageId: replyingTo?.id || undefined,
+        replyToMessageId: replyingTo?.id || undefined,
         replyToId: replyingTo?.id || undefined,
         replyTo: replyingTo || undefined,
         status: 'sending'
@@ -9193,7 +9494,18 @@ export default function App() {
           }
         });
         const savedMsg = normalizeMessage(savedMsgRaw);
-        setChatMessages(prev => prev.map(m => m.id === tempId ? { ...savedMsg, status: 'sent', replyToId: savedMsg.replyToId || m.replyToId, replyTo: savedMsg.replyTo || m.replyTo } : m));
+        setChatMessages(prev => prev.map(m => {
+          if (m.id !== tempId) return m;
+          const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
+          return {
+            ...savedMsg,
+            status: 'sent',
+            replyMessageId: preservedReplyId,
+            replyToMessageId: preservedReplyId,
+            replyToId: preservedReplyId,
+            replyTo: savedMsg.replyTo || m.replyTo
+          };
+        }));
       } catch (err: any) {
         setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
         toast.error('Failed to send media: ' + err.message);
@@ -9319,6 +9631,55 @@ export default function App() {
       toast.error('Failed to delete chat: ' + err.message);
     }
   };
+
+  React.useEffect(() => {
+    setReplyingTo(null);
+  }, [activeChatId]);
+
+  React.useEffect(() => {
+    if (!isChatModalOpen || !activeChatId) {
+      setActiveChatMediaScope(null);
+      return;
+    }
+
+    const activeChatMsgs = (chatMessages || []).filter(
+      (m) => m.chatId?.toString() === activeChatId.toString() && !m.isDeleted && m.attachments && m.attachments.length > 0
+    );
+
+    const mediaItems: Array<{ url?: string | null; priority: FilePriority; mimeTypeHint?: string }> = [];
+    for (let i = activeChatMsgs.length - 1; i >= 0; i--) {
+      const msg = activeChatMsgs[i];
+      for (const att of msg.attachments || []) {
+        const lowerPath = (att.filePath || '').toLowerCase();
+        const lowerCt = (att.contentType || '').toLowerCase();
+        const isAudio = att.type === MessageType.Audio || lowerCt.startsWith('audio/') || /\.(mp3|wav|ogg|m4a|aac|webm)$/i.test(att.fileName || '') && msg.type === MessageType.Audio;
+        const isVideo = att.type === MessageType.Video || lowerCt.startsWith('video/') || /\.(mp4|webm|mov|mkv|avi)$/i.test(att.fileName || lowerPath);
+        const isImage = att.type === MessageType.Image || lowerCt.startsWith('image/') || /\.(jpg|jpeg|png|gif|webp|bmp)$/i.test(att.fileName || lowerPath);
+
+        if (isAudio) {
+          mediaItems.push({
+            url: att.filePath,
+            priority: FilePriority.CHAT_MEDIA,
+            mimeTypeHint: inferMimeTypeFromAttachment(att.fileName, att.contentType, 'audio'),
+          });
+        } else if (isVideo) {
+          mediaItems.push({
+            url: att.filePath,
+            priority: FilePriority.CHAT_MEDIA,
+            mimeTypeHint: inferMimeTypeFromAttachment(att.fileName, att.contentType, 'video'),
+          });
+        } else if (isImage) {
+          mediaItems.push({
+            url: att.filePath,
+            priority: FilePriority.CHAT_IMAGE,
+            mimeTypeHint: inferMimeTypeFromAttachment(att.fileName, att.contentType, 'image'),
+          });
+        }
+      }
+    }
+
+    prefetchChatMedia(mediaItems, activeChatId);
+  }, [isChatModalOpen, activeChatId, chatMessages]);
 
   React.useEffect(() => {
     if (activeChatId) {
@@ -9935,6 +10296,23 @@ export default function App() {
         icon: getNotificationIcon('user')
       });
       setProfileImageFile(null);
+      const uName = userProfile.getUserDto?.userName || localStorage.getItem('userName') || '';
+      const imgUrl = userProfile.getPersonDetailsDto?.imageUrl;
+      if (uName && imgUrl) {
+        const fullAvatarUrl = getFullImageUrl(imgUrl);
+        if (fullAvatarUrl) {
+          fetchFileAsDataUrl(fullAvatarUrl, 512 * 1024).then((cachedAvatarDataUrl) => {
+            if (cachedAvatarDataUrl) {
+              RememberedUsersManager.addUser({
+                name: profileDisplayName,
+                username: uName,
+                imageUrl: imgUrl,
+                cachedAvatarDataUrl,
+              });
+            }
+          });
+        }
+      }
     } catch (err: any) {
       toast.error(err.message || 'Failed to update profile', {
         icon: getNotificationIcon('user')
@@ -12843,7 +13221,7 @@ export default function App() {
                             <div className="flex items-center gap-2 min-w-0">
                               <div className="h-5 w-5 rounded-full overflow-hidden bg-muted shrink-0 flex items-center justify-center border border-border">
                                 {actorImg ? (
-                                  <img src={getFullImageUrl(actorImg)} alt={actorName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                                  <AuthImg src={getFullImageUrl(actorImg)} alt={actorName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
                                 ) : (
                                   <UserIcon className="h-3 w-3 text-slate-400 dark:text-zinc-500" />
                                 )}
@@ -13248,7 +13626,7 @@ export default function App() {
                     <div className="flex items-center gap-4 min-w-0">
                       <div className="h-10 w-10 rounded-full overflow-hidden bg-muted flex-shrink-0 flex items-center justify-center border border-primary/10">
                         {imageUrl ? (
-                          <img src={getFullImageUrl(imageUrl)} alt={userFullName} className="h-full w-full object-cover animate-fade-in" referrerPolicy="no-referrer" />
+                          <AuthImg src={getFullImageUrl(imageUrl)} alt={userFullName} className="h-full w-full object-cover animate-fade-in" referrerPolicy="no-referrer" />
                         ) : (
                           <UserIcon className="h-5 w-5 text-slate-400 dark:text-zinc-500" />
                         )}
@@ -13342,7 +13720,7 @@ export default function App() {
                 <div className="space-y-6 pt-[3px] text-left">
                   <div className="flex items-center gap-4 bg-muted/20 p-4 rounded-2xl border border-muted">
                     <div className="h-12 w-12 rounded-full overflow-hidden bg-muted flex-shrink-0 border-2 border-primary/20">
-                      <img 
+                      <AuthImg 
                         src={getFullImageUrl(selectedLog.getPersonDto?.getPersonDetailsDto?.imageUrl) || 'https://picsum.photos/seed/system/100/100'} 
                         alt="User Avatar" 
                         className="h-full w-full object-cover" 
@@ -13554,7 +13932,7 @@ export default function App() {
                       >
                         <div className="h-10 w-10 rounded-full bg-primary/10 flex items-center justify-center text-primary font-bold overflow-hidden">
                           {contact.imageUrl ? (
-                            <img src={getFullImageUrl(contact.imageUrl)} alt={contact.firstName} className="h-full w-full object-cover" />
+                            <AuthImg src={getFullImageUrl(contact.imageUrl)} alt={contact.firstName} className="h-full w-full object-cover" />
                           ) : (
                             `${contact.firstName[0]}${contact.lastName[0]}`
                           )}
@@ -13621,7 +13999,7 @@ export default function App() {
                           <div className="flex items-center gap-3">
                             <div className="h-12 w-12 rounded-full bg-primary/10 flex items-center justify-center text-primary text-lg font-bold overflow-hidden">
                               {contact.imageUrl ? (
-                                <img src={getFullImageUrl(contact.imageUrl)} alt={contact.firstName} className="h-full w-full object-cover" />
+                                <AuthImg src={getFullImageUrl(contact.imageUrl)} alt={contact.firstName} className="h-full w-full object-cover" />
                               ) : (
                                 `${contact.firstName[0]}${contact.lastName[0]}`
                               )}
@@ -14176,7 +14554,7 @@ export default function App() {
               <div className="bg-muted/30 border-l p-8 flex flex-col items-center text-center space-y-6 order-1 md:order-2">
                 <div className="relative group">
                   <div className="h-40 w-40 rounded-3xl overflow-hidden border-8 border-background shadow-2xl rotate-3 group-hover:rotate-0 transition-transform duration-500">
-                    <img src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt={`${userProfile.getPersonDetailsDto.firstName} ${userProfile.getPersonDetailsDto.lastName}`} className="h-full w-full object-cover" />
+                    <AuthImg src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt={`${userProfile.getPersonDetailsDto.firstName} ${userProfile.getPersonDetailsDto.lastName}`} className="h-full w-full object-cover" />
                   </div>
                   <button 
                     className="absolute -bottom-2 -right-2 rounded-2xl bg-primary p-3 text-primary-foreground shadow-xl hover:scale-110 transition-transform"
@@ -14336,7 +14714,7 @@ export default function App() {
                     <div className="flex items-center gap-4">
                       <div className="h-12 w-12 rounded-full overflow-hidden bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center font-bold text-sm shrink-0">
                         {details?.imageUrl ? (
-                          <img 
+                          <AuthImg 
                             src={getFullImageUrl(details.imageUrl)} 
                             alt={`${details.firstName} ${details.lastName}`} 
                             className="h-full w-full object-cover" 
@@ -18242,7 +18620,7 @@ export default function App() {
                             <div className="flex items-center gap-2">
                               <div className="h-5 w-5 rounded-full overflow-hidden bg-slate-200 dark:bg-zinc-800 flex items-center justify-center shrink-0">
                                 {imgUrl ? (
-                                  <img 
+                                  <AuthImg 
                                     src={getFullImageUrl(imgUrl)} 
                                     alt={uName} 
                                     className="h-full w-full object-cover"
@@ -18274,7 +18652,7 @@ export default function App() {
                         <div className="flex items-center gap-2 py-0.5">
                           <div className="h-6 w-6 rounded-full overflow-hidden bg-slate-200 dark:bg-zinc-800 flex items-center justify-center shrink-0 border border-slate-300 dark:border-zinc-700">
                             {imgUrl ? (
-                              <img 
+                              <AuthImg 
                                 src={getFullImageUrl(imgUrl)} 
                                 alt={uName} 
                                 className="h-full w-full object-cover"
@@ -19064,7 +19442,7 @@ export default function App() {
                   <div className="flex items-start gap-6 border-b pb-4">
                     <div className="h-24 w-24 rounded-2xl bg-slate-100 flex items-center justify-center overflow-hidden shrink-0 border-2 border-primary/10 shadow-inner font-bold text-lg text-slate-700">
                       {viewingPerson.getPersonDetailsDto.imageUrl ? (
-                        <img 
+                        <AuthImg 
                           src={getFullImageUrl(viewingPerson.getPersonDetailsDto.imageUrl)} 
                           alt="Profile" 
                           referrerPolicy="no-referrer"
@@ -19333,7 +19711,7 @@ export default function App() {
                     onClick={() => document.getElementById('contact-avatar-upload')?.click()}
                   >
                     {newContact.imageUrl ? (
-                      <img src={getFullImageUrl(newContact.imageUrl) || undefined} alt="Avatar" className="h-full w-full object-cover" />
+                      <AuthImg src={getFullImageUrl(newContact.imageUrl) || undefined} alt="Avatar" className="h-full w-full object-cover" />
                     ) : (
                       <div className="flex flex-col items-center gap-2 text-slate-500 dark:text-zinc-400">
                         <ImagePlus className="h-8 w-8" />
@@ -20700,7 +21078,7 @@ export default function App() {
                               <div className="flex items-center gap-2">
                                 <div className="h-5 w-5 rounded-full overflow-hidden bg-slate-200 dark:bg-zinc-800 flex items-center justify-center shrink-0">
                                   {imgUrl ? (
-                                    <img 
+                                    <AuthImg 
                                       src={getFullImageUrl(imgUrl)} 
                                       alt={uName} 
                                       className="h-full w-full object-cover"
@@ -20732,7 +21110,7 @@ export default function App() {
                           <div className="flex items-center gap-2 py-0.5">
                             <div className="h-6 w-6 rounded-full overflow-hidden bg-slate-200 dark:bg-zinc-800 flex items-center justify-center shrink-0 border border-slate-300 dark:border-zinc-700">
                               {imgUrl ? (
-                                <img 
+                                <AuthImg 
                                   src={getFullImageUrl(imgUrl)} 
                                   alt={uName} 
                                   className="h-full w-full object-cover"
@@ -20827,7 +21205,7 @@ export default function App() {
               <div className="flex items-center gap-4">
                 <div className="h-20 w-20 rounded-full overflow-hidden bg-muted flex items-center justify-center text-3xl font-bold border-4 border-primary/10">
                   {viewingContact.imageUrl ? (
-                    <img src={getFullImageUrl(viewingContact.imageUrl) || undefined} alt={viewingContact.firstName} className="h-full w-full object-cover" />
+                    <AuthImg src={getFullImageUrl(viewingContact.imageUrl) || undefined} alt={viewingContact.firstName} className="h-full w-full object-cover" />
                   ) : (
                     viewingContact.firstName.charAt(0)
                   )}
@@ -22109,6 +22487,8 @@ export default function App() {
         if (!open) {
           setCameraPlaybackOffset(0);
           setPlayingRecordingPath(null);
+          setIsRecordingLoading(false);
+          setRecordingLoadError(false);
         }
       }}>
         <DialogContent showCloseButton={false} className="max-w-6xl w-[92vw] sm:max-w-[92vw] md:max-w-6xl h-[85vh] p-0 overflow-hidden rounded-3xl border shadow-2xl bg-background text-foreground">
@@ -22121,7 +22501,10 @@ export default function App() {
               ? resolveCameraUrl(currentCameraDto.liveStreamUrl) 
               : "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
             const isLive = !playingRecordingPath;
-            const currentVideoUrl = playingRecordingPath ? resolveCameraUrl(playingRecordingPath) : liveStreamUrl;
+            const currentVideoUrl = playingRecordingPath ? getFullImageUrl(playingRecordingPath) : liveStreamUrl;
+            const recordingMimeHint = playingRecordingPath
+              ? (inferMimeTypeFromAttachment(playingRecordingPath, undefined, 'video') || 'video/mp4')
+              : undefined;
             const recordingsList = currentCameraDto?.recordings || [];
             
             return (
@@ -22222,13 +22605,25 @@ export default function App() {
                           ref={videoRef}
                           key={currentVideoUrl}
                           src={currentVideoUrl || undefined}
+                          mimeTypeHint={!isLive ? recordingMimeHint : undefined}
+                          onMediaStateChange={
+                            !isLive
+                              ? (state) => {
+                                  setIsRecordingLoading(state.isLoading);
+                                  setRecordingLoadError(state.hasError);
+                                  recordingRetryRef.current = state.retry;
+                                }
+                              : undefined
+                          }
+                          controls={!isLive}
                           className={cn(
-                            "h-full w-full object-cover select-none bg-black",
+                            "h-full w-full select-none bg-black",
+                            isLive ? "object-cover" : "object-contain",
                             isFullscreen ? "h-screen w-screen object-contain" : ""
                           )}
                           autoPlay
-                          loop
-                          muted
+                          loop={isLive}
+                          muted={isLive}
                           playsInline
                         />
                       ) : (
@@ -22241,35 +22636,56 @@ export default function App() {
                         </div>
                       )}
 
-                      {/* Overlap UI controls */}
-                      <div className="absolute bottom-4 left-4 right-4 z-30 flex justify-between items-center bg-black/60 p-3 rounded-xl border border-white/10 backdrop-blur-md opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                        <span className="text-xs font-mono text-white/90">
-                          {isLive ? 'Live RTSP Direct Stream' : 'Archive Backup Playback'}
-                        </span>
-                        
-                        <div className="flex items-center gap-3">
+                      {!isLive && isRecordingLoading && (
+                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs text-white gap-2 pointer-events-none">
+                          <Loader2 className="h-8 w-8 animate-spin text-cyan-400" />
+                          <span className="text-xs font-mono uppercase tracking-wider text-white/90">
+                            Loading recording...
+                          </span>
+                        </div>
+                      )}
+
+                      {!isLive && !isRecordingLoading && recordingLoadError && (
+                        <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/80 text-white gap-3 p-6 text-center">
+                          <VideoOff className="h-10 w-10 text-red-400" />
+                          <p className="text-xs font-mono text-white/85">Unable to load recording clip</p>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="bg-white/10 hover:bg-white/20 text-white border-white/20 text-xs font-mono"
+                            onClick={() => recordingRetryRef.current?.()}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5 mr-1.5" />
+                            Retry
+                          </Button>
+                        </div>
+                      )}
+
+                      {/* Overlap UI controls (top-right so native playback controls remain unobstructed) */}
+                      <div className={cn(
+                        "absolute top-4 right-4 z-30 flex items-center gap-2 transition-opacity duration-300",
+                        isLive ? "opacity-0 group-hover:opacity-100" : "opacity-100"
+                      )}>
+                        {!isLive && (
                           <Button 
                             size="sm" 
-                            variant="ghost"
-                            className="text-white hover:bg-white/10 h-8 w-8 p-0 rounded-lg transition-all active:scale-95"
-                            onClick={toggleCameraFullscreen}
-                            title="Fullscreen"
+                            variant="default"
+                            className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold py-1 px-3 h-8 text-[11px] rounded-lg tracking-wider font-mono shadow-lg transition-all active:scale-95"
+                            onClick={() => setPlayingRecordingPath(null)}
                           >
-                            {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+                            <RefreshCw className="h-3 w-3 mr-1" />
+                            Return to Live
                           </Button>
-                          
-                          {!isLive && (
-                            <Button 
-                              size="sm" 
-                              variant="default"
-                              className="bg-primary hover:bg-primary/95 text-primary-foreground font-semibold py-1 px-3 h-8 text-[11px] rounded-lg tracking-wider font-mono shadow-lg transition-all active:scale-95"
-                              onClick={() => setPlayingRecordingPath(null)}
-                            >
-                              <RefreshCw className="h-3 w-3 mr-1 animate-spin" />
-                              Return to Live
-                            </Button>
-                          )}
-                        </div>
+                        )}
+                        <Button 
+                          size="sm" 
+                          variant="ghost"
+                          className="bg-black/65 text-white hover:bg-black/80 h-8 w-8 p-0 rounded-lg border border-white/10 backdrop-blur-md transition-all active:scale-95"
+                          onClick={toggleCameraFullscreen}
+                          title="Fullscreen"
+                        >
+                          {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+                        </Button>
                       </div>
                     </div>
 
@@ -22413,6 +22829,7 @@ export default function App() {
                             <tbody className="divide-y font-mono">
                               {(recordingsList || []).map((recording, idx) => {
                                 const isCurrentlyPlayingThis = playingRecordingPath === recording.filePath;
+                                const isDownloadingThis = Boolean(downloadingRecordingPaths[recording.filePath]);
                                 return (
                                   <tr key={idx} className={cn(
                                     "transition-colors hover:bg-muted/50",
@@ -22437,23 +22854,60 @@ export default function App() {
                                             "h-7 w-7 rounded-lg",
                                             isCurrentlyPlayingThis ? "bg-primary text-primary-foreground hover:bg-primary/90" : "hover:bg-muted text-slate-500 dark:text-zinc-400 hover:text-foreground"
                                           )}
-                                          onClick={() => setPlayingRecordingPath(recording.filePath)}
+                                          onClick={() => {
+                                            if (isCurrentlyPlayingThis && recordingLoadError) {
+                                              recordingRetryRef.current?.();
+                                            } else {
+                                              setPlayingRecordingPath(recording.filePath);
+                                            }
+                                          }}
                                           title="Play Recording Video"
                                         >
-                                          <Play className="h-3 w-3" />
+                                          {isCurrentlyPlayingThis && isRecordingLoading ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <Play className="h-3 w-3" />
+                                          )}
                                         </Button>
                                         
                                         <Button
                                           variant="ghost"
                                           size="icon"
-                                          className="h-7 w-7 rounded-lg hover:bg-muted text-slate-500 dark:text-zinc-400 hover:text-foreground"
-                                          onClick={() => {
-                                            alert(`Initiating secure direct server download for ${recording.filePath.split('/').pop() || 'backup.mp4'}`);
-                                            addLogEntry("Camera Access", `Initiated download of backup recording clip for camera: ${currentCameraDto?.cameraName || selectedCamera?.name}`);
+                                          disabled={isDownloadingThis}
+                                          className="h-7 w-7 rounded-lg hover:bg-muted text-slate-500 dark:text-zinc-400 hover:text-foreground disabled:opacity-60"
+                                          onClick={async (e) => {
+                                            e.stopPropagation();
+                                            const recUrl = getFullImageUrl(recording.filePath);
+                                            if (!recUrl || downloadingRecordingPaths[recording.filePath]) return;
+
+                                            const camSlug = (currentCameraDto?.cameraName || selectedCamera?.name || 'camera').replace(/[^a-zA-Z0-9_-]/g, '_');
+                                            const parsedStart = recording.startTime ? new Date(recording.startTime) : null;
+                                            const startStamp = parsedStart && !isNaN(parsedStart.getTime())
+                                              ? format(parsedStart, 'yyyyMMdd_HHmmss')
+                                              : String(idx + 1);
+                                            const rawTail = recording.filePath.split('/').pop() || '';
+                                            const hasKnownExt = /\.(mp4|webm|mov|mkv|avi|ogv)$/i.test(rawTail);
+                                            const targetFileName = hasKnownExt ? rawTail : `${camSlug}_${startStamp}`;
+                                            const mimeHint = inferMimeTypeFromAttachment(rawTail, undefined, 'video') || 'video/mp4';
+
+                                            setDownloadingRecordingPaths(prev => ({ ...prev, [recording.filePath]: true }));
+                                            try {
+                                              const ok = await handleDownloadFile(e, recUrl, targetFileName, mimeHint);
+                                              if (ok) {
+                                                toast.success('Recording download started');
+                                                addLogEntry("Camera Access", `Downloaded backup recording clip for camera: ${currentCameraDto?.cameraName || selectedCamera?.name}`);
+                                              }
+                                            } finally {
+                                              setDownloadingRecordingPaths(prev => ({ ...prev, [recording.filePath]: false }));
+                                            }
                                           }}
-                                          title="Download Backup Clip"
+                                          title={isDownloadingThis ? "Fetching recording..." : "Download Backup Clip"}
                                         >
-                                          <Download className="h-3 w-3" />
+                                          {isDownloadingThis ? (
+                                            <Loader2 className="h-3 w-3 animate-spin" />
+                                          ) : (
+                                            <Download className="h-3 w-3" />
+                                          )}
                                         </Button>
                                         
                                         <Button
@@ -24449,7 +24903,7 @@ export default function App() {
                         >
                           <div className="h-24 w-24 rounded-full mb-4 shadow-md border-4 border-white dark:border-zinc-800 overflow-hidden bg-slate-100 dark:bg-zinc-800 group-hover:scale-105 transition-transform">
                             {user.getPersonDetailsDto?.imageUrl ? (
-                              <img src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={uFirstName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                              <AuthImg src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={uFirstName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
                             ) : (
                               <div className="h-full w-full flex items-center justify-center text-slate-500 font-bold text-2xl">
                                 {uFirstName.charAt(0).toUpperCase()}
@@ -24474,7 +24928,7 @@ export default function App() {
                 <div className="flex items-center gap-3">
                   <div className="h-10 w-10 rounded-full bg-slate-200 dark:bg-zinc-800 flex items-center justify-center text-slate-600 dark:text-zinc-300 shadow-inner overflow-hidden border-2 border-white dark:border-zinc-700 shrink-0">
                     {userProfile?.getPersonDetailsDto?.imageUrl ? (
-                      <img src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="Me" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                      <AuthImg src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="Me" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
                     ) : (
                       <UserIcon className="h-5 w-5 text-slate-500 dark:text-zinc-400" />
                     )}
@@ -24581,7 +25035,7 @@ export default function App() {
                               const displayInitial = getChatDisplayInitial(chat);
                               
                               if (displayImageUrl) {
-                                return <img src={getFullImageUrl(displayImageUrl)} alt={getChatDisplayName(chat)} className="h-full w-full object-cover" />;
+                                return <AuthImg src={getFullImageUrl(displayImageUrl)} alt={getChatDisplayName(chat)} className="h-full w-full object-cover" />;
                               }
                               return chat.isGroup ? <Users className="h-6 w-6 text-slate-400 dark:text-zinc-500" /> : <span>{displayInitial}</span>;
                             })()}
@@ -24838,7 +25292,7 @@ export default function App() {
                                         const displayImageUrl = getChatDisplayImageUrl(logChat);
                                         const displayInitial = getChatDisplayInitial(logChat);
                                         if (displayImageUrl) {
-                                          return <img src={getFullImageUrl(displayImageUrl)} alt={getChatDisplayName(logChat)} className="h-full w-full object-cover" />;
+                                          return <AuthImg src={getFullImageUrl(displayImageUrl)} alt={getChatDisplayName(logChat)} className="h-full w-full object-cover" />;
                                         }
                                         return logChat.isGroup ? <Users className="h-6 w-6 text-slate-400" /> : <span>{displayInitial}</span>;
                                       })()
@@ -25038,7 +25492,7 @@ export default function App() {
                               const displayInitial = getChatDisplayInitial(chat);
                               
                               if (displayImageUrl) {
-                                return <img src={getFullImageUrl(displayImageUrl)} alt={getChatDisplayName(chat)} className="h-full w-full object-cover" />;
+                                return <AuthImg src={getFullImageUrl(displayImageUrl)} alt={getChatDisplayName(chat)} className="h-full w-full object-cover" />;
                               }
                               return chat.isGroup ? <Users className="h-5 w-5" /> : <span>{displayInitial}</span>;
                             })()}
@@ -25335,16 +25789,53 @@ export default function App() {
                                           }}
                                           key={msg.id || idx} 
                                           id={`msg-${msg.id}`}
-                                          className={cn("flex w-full mb-1", isMe ? "justify-end" : "justify-start", selectedMessageId === msg.id ? "z-50 relative" : "")}
+                                          className={cn("group/row flex items-center gap-1.5 w-full mb-1", isMe ? "justify-end" : "justify-start", selectedMessageId === msg.id ? "z-50 relative" : "")}
                                         >
+                                          {isMe && !msg.isDeleted && (
+                                            <div className="opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                                              <button
+                                                type="button"
+                                                title="Reply to message"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setReplyingTo(msg);
+                                                }}
+                                                className="h-7 w-7 rounded-full flex items-center justify-center bg-white/80 dark:bg-zinc-800/80 text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 shadow-xs cursor-pointer"
+                                              >
+                                                <Reply className="h-3.5 w-3.5" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                title="Message actions"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  const bubble = e.currentTarget.closest('[id^="msg-"]')?.querySelector('.group\\/msg') as HTMLElement | null;
+                                                  if (bubble) {
+                                                    handleLongPress(bubble);
+                                                    setSelectedMessageId(msg.id);
+                                                  }
+                                                }}
+                                                className="h-7 w-7 rounded-full flex items-center justify-center bg-white/80 dark:bg-zinc-800/80 text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 shadow-xs cursor-pointer"
+                                              >
+                                                <MoreHorizontal className="h-3.5 w-3.5" />
+                                              </button>
+                                            </div>
+                                          )}
                                           <div 
                                             className={cn(
                                               "group/msg relative max-w-[85%] lg:max-w-[70%] xl:max-w-[60%] p-2 rounded-xl shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] transition-all duration-300",
                                               highlightedMessageId === msg.id 
                                                 ? "bg-[#fff59d] dark:bg-[#025143] ring-2 ring-amber-400 scale-[1.03] shadow-md rounded-xl ml-6 mr-6 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]" 
-                                                : (isMe ? "bg-[#d9fdd3] dark:bg-[#005c4b] rounded-tr-none ml-12 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]" : "bg-white dark:bg-[#202c33] rounded-tl-none mr-12 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]"),
+                                                : (isMe ? "bg-[#d9fdd3] dark:bg-[#005c4b] rounded-tr-none ml-4 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]" : "bg-white dark:bg-[#202c33] rounded-tl-none mr-4 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]"),
                                               selectedMessageId === msg.id ? "shadow-2xl scale-[1.02]" : ""
                                             )}
+                                            onContextMenu={(e) => {
+                                              if (msg.isDeleted) return;
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              handleLongPress(e.currentTarget);
+                                              setSelectedMessageId(msg.id);
+                                            }}
                                             onTouchStart={(e) => {
                                               const target = e.currentTarget;
                                               longPressTimeout.current = setTimeout(() => {
@@ -25379,15 +25870,25 @@ export default function App() {
                                               ) : (
                                                 <>
                                                   {(() => {
-                                                    const hasReply = !!(msg.replyToId || msg.replyTo);
+                                                    const replyId = msg.replyMessageId ?? msg.replyToMessageId ?? msg.replyToId ?? msg.replyTo?.id;
+                                                    const hasReply = !!(replyId || msg.replyTo);
                                                     if (!hasReply) return null;
-                                                    const replyId = msg.replyToId || msg.replyTo?.id;
                                                     const repliedMsg = (chatMessages || []).find(m => m.id?.toString() === replyId?.toString()) || 
                                                                        allMessagesMapRef.current.get(replyId?.toString() || "") || 
                                                                        msg.replyTo;
+                                                    const getReplySnippet = (m: MessageDto) => {
+                                                      if (m.isDeleted) return "This message was deleted";
+                                                      if (m.content && m.content.trim()) return m.content;
+                                                      const firstAtt = m.attachments?.[0];
+                                                      if (m.type === MessageType.Audio || firstAtt?.contentType?.startsWith('audio/')) return "🎙️ Voice note";
+                                                      if (m.type === MessageType.Video || firstAtt?.contentType?.startsWith('video/')) return "🎥 Video";
+                                                      if (m.type === MessageType.Image || firstAtt?.contentType?.startsWith('image/')) return "📷 Photo";
+                                                      if (firstAtt?.fileName) return `📄 ${firstAtt.fileName}`;
+                                                      return `[${MessageType[m.type] || 'Attachment'}]`;
+                                                    };
                                                     return (
                                                       <div 
-                                                        className="mb-1 rounded-[4px] border-l-[3px] border-[#1fa855] bg-black/5 overflow-hidden cursor-pointer hover:bg-black/10 transition-colors select-none"
+                                                        className="mb-1.5 rounded-[6px] border-l-[3px] border-[#1fa855] bg-black/5 dark:bg-black/25 overflow-hidden cursor-pointer hover:bg-black/10 dark:hover:bg-black/35 transition-colors select-none"
                                                         onClick={(e) => {
                                                           e.stopPropagation();
                                                           if (replyId) {
@@ -25401,23 +25902,23 @@ export default function App() {
                                                                 setHighlightedMessageId(null);
                                                               }, 2000);
                                                             } else {
-                                                              toast.error("Referenced message not loaded in view");
+                                                              toast.info("Referenced message is on an older page — pull up to load history");
                                                             }
                                                           }
                                                         }}
                                                       >
-                                                        <div className="px-2 py-1 bg-white/30 flex flex-col justify-center min-h-[36px]">
+                                                        <div className="px-2.5 py-1.5 bg-white/40 dark:bg-white/5 flex flex-col justify-center min-h-[36px]">
                                                           {repliedMsg ? (
                                                             <>
-                                                              <p className="font-semibold text-[#1fa855] text-[12px] leading-tight mb-0.5">
+                                                              <p className="font-semibold text-[#1fa855] text-[12px] leading-tight mb-0.5 truncate">
                                                                 {getMessageSenderName(repliedMsg)}
                                                               </p>
-                                                              <p className="truncate text-slate-500 text-[12px] leading-tight opacity-90">
-                                                                {repliedMsg.type === MessageType.Text ? repliedMsg.content : `[${MessageType[repliedMsg.type] || 'Attachment'}]`}
+                                                              <p className="truncate text-slate-600 dark:text-zinc-300 text-[12px] leading-tight opacity-90">
+                                                                {getReplySnippet(repliedMsg)}
                                                               </p>
                                                             </>
                                                           ) : (
-                                                            <p className="text-slate-400 italic text-[11px]">Original message reference</p>
+                                                            <p className="text-slate-500 dark:text-zinc-400 italic text-[11px]">Referenced message #{replyId}</p>
                                                           )}
                                                         </div>
                                                       </div>
@@ -25442,12 +25943,25 @@ export default function App() {
                                                         {mediaAttachments.length > 0 && (
                                                           <div className="relative rounded-xl overflow-hidden">
                                                             <WhatsAppMediaGrid 
-                                                              media={mediaAttachments} 
+                                                              media={mediaAttachments}
+                                                              chatId={activeChatId}
                                                               onMediaClick={(url) => {
                                                                 const idx = mediaAttachments.findIndex(att => {
                                                                   const fullUrl = getFullImageUrl(att.filePath);
                                                                   return fullUrl === url;
                                                                 });
+                                                                const clickedAtt = mediaAttachments[idx !== -1 ? idx : 0];
+                                                                if (clickedAtt) {
+                                                                  const isClickedVid = clickedAtt.type === MessageType.Video || clickedAtt.contentType?.startsWith('video/');
+                                                                  const fullClickedUrl = getFullImageUrl(clickedAtt.filePath);
+                                                                  if (fullClickedUrl) {
+                                                                    void resolveAuthenticatedFileObjectUrl(fullClickedUrl, {
+                                                                      priority: FilePriority.CRITICAL,
+                                                                      mimeTypeHint: inferMimeTypeFromAttachment(clickedAtt.fileName, clickedAtt.contentType, isClickedVid ? 'video' : 'image'),
+                                                                      scopeKey: activeChatId ? `chat:${activeChatId}` : undefined,
+                                                                    });
+                                                                  }
+                                                                }
                                                                 setGalleryMedia(mediaAttachments);
                                                                 setGalleryIndex(idx !== -1 ? idx : 0);
                                                                 setSlideDirection(1);
@@ -25475,6 +25989,8 @@ export default function App() {
                                                                   initialText={msg.content}
                                                                   isSending={(msg as any).status === 'sending'}
                                                                   progress={uploadProgress[msg.id] || 0}
+                                                                  mimeTypeHint={inferMimeTypeFromAttachment(att.fileName, att.contentType, 'audio')}
+                                                                  scopeKey={activeChatId ? `chat:${activeChatId}` : undefined}
                                                                 />
                                                               </div>
                                                             );
@@ -25544,6 +26060,36 @@ export default function App() {
                                               </div>
                                             </div>
                                           </div>
+                                          {!isMe && !msg.isDeleted && (
+                                            <div className="opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                                              <button
+                                                type="button"
+                                                title="Reply to message"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  setReplyingTo(msg);
+                                                }}
+                                                className="h-7 w-7 rounded-full flex items-center justify-center bg-white/80 dark:bg-zinc-800/80 text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 shadow-xs cursor-pointer"
+                                              >
+                                                <Reply className="h-3.5 w-3.5" />
+                                              </button>
+                                              <button
+                                                type="button"
+                                                title="Message actions"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  const bubble = e.currentTarget.closest('[id^="msg-"]')?.querySelector('.group\\/msg') as HTMLElement | null;
+                                                  if (bubble) {
+                                                    handleLongPress(bubble);
+                                                    setSelectedMessageId(msg.id);
+                                                  }
+                                                }}
+                                                className="h-7 w-7 rounded-full flex items-center justify-center bg-white/80 dark:bg-zinc-800/80 text-slate-600 dark:text-zinc-300 hover:bg-white dark:hover:bg-zinc-700 shadow-xs cursor-pointer"
+                                              >
+                                                <MoreHorizontal className="h-3.5 w-3.5" />
+                                              </button>
+                                            </div>
+                                          )}
                                         </motion.div>
                                       </React.Fragment>
                                       );
@@ -25692,6 +26238,8 @@ export default function App() {
                                     content: msg.content || "",
                                     type: msg.type,
                                     attachments: msg.attachments || [],
+                                    replyToMessageId: msg.replyToMessageId ?? msg.replyMessageId ?? msg.replyToId ?? undefined,
+                                    replyMessageId: msg.replyMessageId ?? msg.replyToMessageId ?? msg.replyToId ?? undefined,
                                   };
                                   handleSendMessage(resendDto, msg.id);
                                 }}
@@ -25849,11 +26397,23 @@ export default function App() {
 
               <div className="flex flex-col flex-1 relative gap-1 min-w-0">
                 {replyingTo && (
-                  <div className="mx-2 p-2 bg-slate-100 dark:bg-zinc-900 rounded-none border-l-4 border-primary flex items-center justify-between animate-in slide-in-from-bottom-2">
+                  <div className="mx-2 p-2 bg-slate-100 dark:bg-zinc-900 rounded-md border-l-4 border-primary flex items-center justify-between animate-in slide-in-from-bottom-2">
                     <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-primary truncate leading-tight uppercase tracking-widest">{replyingTo.senderName}</p>
+                      <p className="text-xs font-bold text-primary truncate leading-tight uppercase tracking-widest">
+                        {getMessageSenderName(replyingTo)}
+                      </p>
                       <p className="text-xs text-slate-500 dark:text-zinc-400 truncate italic">
-                        {replyingTo.type === MessageType.Text ? replyingTo.content : `[${MessageType[replyingTo.type]}]`}
+                        {replyingTo.content?.trim()
+                          ? replyingTo.content
+                          : replyingTo.type === MessageType.Audio
+                            ? "🎙️ Voice note"
+                            : replyingTo.type === MessageType.Video
+                              ? "🎥 Video"
+                              : replyingTo.type === MessageType.Image
+                                ? "📷 Photo"
+                                : replyingTo.attachments?.[0]?.fileName
+                                  ? `📄 ${replyingTo.attachments[0].fileName}`
+                                  : `[${MessageType[replyingTo.type] || 'Attachment'}]`}
                       </p>
                     </div>
                     <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => setReplyingTo(null)}>
@@ -26387,7 +26947,7 @@ export default function App() {
                         >
                           <div className="h-10 w-10 rounded-full overflow-hidden border border-slate-50 dark:border-zinc-800 flex items-center justify-center bg-primary/10 text-primary font-bold">
                             {user.getPersonDetailsDto.imageUrl ? (
-                              <img src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={user.getPersonDetailsDto.firstName} className="h-full w-full object-cover" />
+                              <AuthImg src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={user.getPersonDetailsDto.firstName} className="h-full w-full object-cover" />
                             ) : (
                               <span className="text-sm uppercase">{user.getPersonDetailsDto.firstName ? user.getPersonDetailsDto.firstName[0] : '?'}</span>
                             )}
@@ -26454,7 +27014,7 @@ export default function App() {
                 <div className="flex justify-center">
                   <div className="h-24 w-24 rounded-full bg-slate-50 dark:bg-zinc-900 border-2 border-slate-200 dark:border-zinc-800 flex items-center justify-center overflow-hidden shadow-sm shrink-0">
                     {newGroupImageUrl ? (
-                      <img src={getFullImageUrl(newGroupImageUrl)} alt="Group" className="h-full w-full object-cover" />
+                      <AuthImg src={getFullImageUrl(newGroupImageUrl)} alt="Group" className="h-full w-full object-cover" />
                     ) : (
                       <Users className="h-10 w-10 text-slate-300" />
                     )}
@@ -26578,7 +27138,7 @@ export default function App() {
 
                               <div className="h-14 w-14 rounded-full overflow-hidden border border-slate-200 dark:border-zinc-800 flex items-center justify-center bg-slate-100 dark:bg-zinc-900 relative shadow-inner">
                                 {member.imageUrl ? (
-                                  <img src={getFullImageUrl(member.imageUrl)} alt={member.name} className="h-full w-full object-cover" />
+                                  <AuthImg src={getFullImageUrl(member.imageUrl)} alt={member.name} className="h-full w-full object-cover" />
                                 ) : (
                                   <UserIcon className="h-6 w-6 text-slate-400" />
                                 )}
@@ -26758,7 +27318,7 @@ export default function App() {
                                 const displayImageUrl = callChat ? getChatDisplayImageUrl(callChat) : null;
                                 const displayInitial = callChat ? getChatDisplayInitial(callChat) : "C";
                                 if (displayImageUrl) {
-                                  return <img src={getFullImageUrl(displayImageUrl)} alt="Target" className="h-full w-full object-cover" />;
+                                  return <AuthImg src={getFullImageUrl(displayImageUrl)} alt="Target" className="h-full w-full object-cover" />;
                                 }
                                 return <span>{displayInitial}</span>;
                               })()}
@@ -26785,7 +27345,7 @@ export default function App() {
                               const displayImageUrl = callChat ? getChatDisplayImageUrl(callChat) : null;
                               const displayInitial = callChat ? getChatDisplayInitial(callChat) : "C";
                               if (displayImageUrl) {
-                                return <img src={getFullImageUrl(displayImageUrl)} alt="Caller" className="h-full w-full object-cover" />;
+                                return <AuthImg src={getFullImageUrl(displayImageUrl)} alt="Caller" className="h-full w-full object-cover" />;
                               }
                               return <span>{displayInitial}</span>;
                             })()}
@@ -26833,7 +27393,7 @@ export default function App() {
                               <div className="flex flex-col items-center gap-2">
                                 <div className="h-14 w-14 rounded-full bg-emerald-500/10 border border-emerald-500/20 overflow-hidden flex items-center justify-center text-emerald-500 font-bold text-lg">
                                   {userProfile?.getPersonDetailsDto?.imageUrl ? (
-                                    <img src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="You" className="h-full w-full object-cover" />
+                                    <AuthImg src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="You" className="h-full w-full object-cover" />
                                   ) : (
                                     <span>{userProfile?.getPersonDetailsDto?.firstName ? userProfile.getPersonDetailsDto.firstName[0] : "Y"}</span>
                                   )}
@@ -26868,7 +27428,7 @@ export default function App() {
                                     <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent z-10" />
                                     <div className="h-14 w-14 rounded-full bg-emerald-500/10 border border-emerald-500/20 overflow-hidden flex items-center justify-center text-emerald-500 text-lg font-bold animate-pulse">
                                       {p.profileImage ? (
-                                        <img src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
+                                        <AuthImg src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
                                       ) : (
                                         <span>{p.fullName ? p.fullName[0] : "P"}</span>
                                       )}
@@ -26885,7 +27445,7 @@ export default function App() {
                                   <div className="flex flex-col items-center gap-2 p-2">
                                     <div className="h-14 w-14 rounded-full bg-slate-800 border border-slate-700/60 overflow-hidden flex items-center justify-center text-lg font-bold text-slate-300 shadow-md">
                                       {p.profileImage ? (
-                                        <img src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
+                                        <AuthImg src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
                                       ) : (
                                         <span>{p.fullName ? p.fullName[0] : "P"}</span>
                                       )}
@@ -26930,7 +27490,7 @@ export default function App() {
                             )}>
                               <div className="h-16 w-16 rounded-full bg-emerald-500/10 border-2 border-emerald-500/20 overflow-hidden flex items-center justify-center text-emerald-400 font-extrabold text-xl relative shadow-inner">
                                 {userProfile?.getPersonDetailsDto?.imageUrl ? (
-                                  <img src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="You" className="h-full w-full object-cover" />
+                                  <AuthImg src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="You" className="h-full w-full object-cover" />
                                 ) : (
                                   <span>{userProfile?.getPersonDetailsDto?.firstName ? userProfile.getPersonDetailsDto.firstName[0] : "Y"}</span>
                                 )}
@@ -26953,7 +27513,7 @@ export default function App() {
                                 )}>
                                   <div className="h-16 w-16 rounded-full bg-slate-800 border-2 border-slate-700 overflow-hidden flex items-center justify-center text-xl font-extrabold text-slate-300 relative shadow-inner">
                                     {p.profileImage ? (
-                                      <img src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
+                                      <AuthImg src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
                                     ) : (
                                       <span>{p.fullName ? p.fullName[0] : "P"}</span>
                                     )}
@@ -27150,7 +27710,7 @@ export default function App() {
                   >
                     <div className="h-24 w-24 rounded-full bg-slate-50 dark:bg-zinc-900 border-2 border-slate-200 dark:border-zinc-800 flex items-center justify-center overflow-hidden shadow-sm group-hover:border-primary transition-colors relative">
                       {newGroupImageUrl ? (
-                        <img src={getFullImageUrl(newGroupImageUrl)} alt="Group" className="h-full w-full object-cover" />
+                        <AuthImg src={getFullImageUrl(newGroupImageUrl)} alt="Group" className="h-full w-full object-cover" />
                       ) : (
                         <div className="flex flex-col items-center justify-center text-slate-400 group-hover:text-primary transition-colors">
                           <Camera className="h-8 w-8 mb-1" />
@@ -27246,7 +27806,7 @@ export default function App() {
                             >
                               <div className="h-12 w-12 rounded-full overflow-hidden border border-slate-200 flex items-center justify-center bg-slate-100 shrink-0 relative">
                                 {member.imageUrl ? (
-                                  <img src={getFullImageUrl(member.imageUrl)} alt={member.firstName} className="h-full w-full object-cover" />
+                                  <AuthImg src={getFullImageUrl(member.imageUrl)} alt={member.firstName} className="h-full w-full object-cover" />
                                 ) : (
                                   <UserIcon className="h-5 w-5 text-slate-400" />
                                 )}
@@ -27323,7 +27883,7 @@ export default function App() {
                             >
                               <div className="h-12 w-12 rounded-full overflow-hidden border border-slate-200 flex items-center justify-center bg-slate-100 shrink-0 relative">
                                 {user.getPersonDetailsDto.imageUrl ? (
-                                  <img src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={user.getPersonDetailsDto.firstName} className="h-full w-full object-cover" />
+                                  <AuthImg src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={user.getPersonDetailsDto.firstName} className="h-full w-full object-cover" />
                                 ) : (
                                   <UserIcon className="h-5 w-5 text-slate-400" />
                                 )}
@@ -27490,7 +28050,7 @@ export default function App() {
                     >
                       <div className="h-10 w-10 rounded-full overflow-hidden border border-slate-100 dark:border-zinc-800 flex items-center justify-center bg-slate-50 dark:bg-zinc-950 shrink-0 text-slate-600 dark:text-zinc-300 font-bold">
                         {displayImageUrl ? (
-                          <img src={getFullImageUrl(displayImageUrl)} alt={chat.name} className="h-full w-full object-cover" />
+                          <AuthImg src={getFullImageUrl(displayImageUrl)} alt={chat.name} className="h-full w-full object-cover" />
                         ) : (
                           chat.isGroup ? <Users className="h-5 w-5 text-slate-400" /> : <span>{displayInitial}</span>
                         )}
@@ -27590,7 +28150,7 @@ export default function App() {
                     >
                       <div className="h-24 w-24 rounded-full bg-slate-50 dark:bg-zinc-900 border-2 border-slate-200 dark:border-zinc-800 flex items-center justify-center overflow-hidden shadow-sm group-hover:border-primary transition-colors">
                         {newGroupImageUrl ? (
-                          <img src={getFullImageUrl(newGroupImageUrl)} alt="Group" className="h-full w-full object-cover" />
+                          <AuthImg src={getFullImageUrl(newGroupImageUrl)} alt="Group" className="h-full w-full object-cover" />
                         ) : (
                           <div className="flex flex-col items-center justify-center text-slate-400 dark:text-zinc-400 group-hover:text-primary transition-colors">
                             <Camera className="h-8 w-8 mb-1" />
@@ -27718,7 +28278,7 @@ export default function App() {
                                 {/* Profile Picture */}
                                 <div className="h-14 w-14 rounded-full overflow-hidden border border-slate-200 dark:border-zinc-800 flex items-center justify-center bg-slate-100 dark:bg-zinc-900 relative shadow-inner">
                                   {item.imageUrl ? (
-                                    <img src={getFullImageUrl(item.imageUrl)} alt={item.name} className="h-full w-full object-cover" />
+                                    <AuthImg src={getFullImageUrl(item.imageUrl)} alt={item.name} className="h-full w-full object-cover" />
                                   ) : (
                                     <UserIcon className="h-6 w-6 text-slate-400 dark:text-zinc-400" />
                                   )}
@@ -27801,7 +28361,7 @@ export default function App() {
                             >
                               <div className="h-12 w-12 rounded-full overflow-hidden border border-slate-200 dark:border-zinc-800 flex items-center justify-center bg-slate-100 dark:bg-zinc-900 shrink-0 relative shadow-inner">
                                 {user.getPersonDetailsDto.imageUrl ? (
-                                  <img src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={user.getPersonDetailsDto.firstName} className="h-full w-full object-cover" />
+                                  <AuthImg src={getFullImageUrl(user.getPersonDetailsDto.imageUrl)} alt={user.getPersonDetailsDto.firstName} className="h-full w-full object-cover" />
                                 ) : (
                                   <UserIcon className="h-5 w-5 text-slate-400 dark:text-zinc-400" />
                                 )}
@@ -28119,6 +28679,10 @@ export default function App() {
               const activeItem = hasGallery ? galleryMedia[galleryIndex] : null;
               const url = activeItem ? getFullImageUrl(activeItem.filePath) : previewMediaUrl;
               const isVid = activeItem ? (activeItem.type === MessageType.Video || activeItem.contentType?.startsWith('video/') || activeItem.filePath?.toLowerCase().endsWith('.mp4') || activeItem.filePath?.toLowerCase().endsWith('.webm')) : false;
+              const previewMimeHint = activeItem
+                ? inferMimeTypeFromAttachment(activeItem.fileName, activeItem.contentType, isVid ? 'video' : 'image')
+                : undefined;
+              const previewScopeKey = activeChatId ? `chat:${activeChatId}` : undefined;
 
               return (
                 <div className="relative w-full h-full flex items-center justify-center">
@@ -28180,15 +28744,23 @@ export default function App() {
                       className="w-full h-full flex items-center justify-center absolute inset-0"
                     >
                       {isVid ? (
-                        <video 
-                          src={url || undefined} 
+                        <AuthVideo 
+                          src={url || undefined}
+                          priority={FilePriority.CRITICAL}
+                          mimeTypeHint={previewMimeHint}
+                          scopeKey={previewScopeKey}
                           controls 
-                          autoPlay 
-                          className="max-w-full max-h-[90%] object-contain shadow-xl rounded-lg border border-slate-200 bg-white"
+                          autoPlay
+                          playsInline
+                          preload="auto"
+                          className="max-w-full max-h-[90%] object-contain shadow-xl rounded-lg border border-slate-200 bg-black"
                         />
                       ) : (
-                        <img 
-                          src={url || undefined} 
+                        <AuthImg 
+                          src={url || undefined}
+                          priority={FilePriority.CRITICAL}
+                          mimeTypeHint={previewMimeHint}
+                          scopeKey={previewScopeKey}
                           alt="Preview" 
                           className="max-w-full max-h-[90%] object-contain shadow-xl rounded-lg border border-slate-200 bg-white" 
                           referrerPolicy="no-referrer" 
@@ -28593,7 +29165,7 @@ export default function App() {
               >
                 <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-zinc-800 flex items-center justify-center border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 font-bold shrink-0 overflow-hidden">
                   {displayProfileImg ? (
-                    <img 
+                    <AuthImg 
                       src={getFullImageUrl(displayProfileImg)} 
                       alt={displayName} 
                       className="h-full w-full object-cover rounded-full"
@@ -28629,7 +29201,7 @@ export default function App() {
                 const displayImageUrl = callChat ? getChatDisplayImageUrl(callChat) : null;
                 const displayInitial = callChat ? getChatDisplayInitial(callChat) : "C";
                 if (displayImageUrl) {
-                  return <img src={getFullImageUrl(displayImageUrl)} alt="Call" className="h-full w-full object-cover" />;
+                  return <AuthImg src={getFullImageUrl(displayImageUrl)} alt="Call" className="h-full w-full object-cover" />;
                 }
                 return <span>{displayInitial}</span>;
               })()}
