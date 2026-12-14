@@ -46,6 +46,115 @@ const getBaseDomain = (): string =>
   getApiBase().replace(/\/Home_Security$/i, '').replace(/\/$/, '');
 
 /**
+ * Constructs the live HLS stream URL for a camera using API_BASE_URL:
+ * `{API_BASE_URL}/Camera/{cameraId}/hls/live.m3u8`
+ */
+export const buildCameraLiveHlsUrl = (cameraId: string | number): string => {
+  const rawId = String(cameraId ?? '').trim().replace(/^camera-/i, '');
+  if (!rawId) return '';
+  return `${getApiBase()}/Camera/${encodeURIComponent(rawId)}/hls/live.m3u8`;
+};
+
+/**
+ * Returns true if the URL points to an authenticated backend HLS endpoint/resource
+ * (`.m3u8`, `.ts`, `.m4s`, `.key`, or `/Camera/{id}/hls/...` on the configured backend origin).
+ */
+export const isAuthenticatedHlsUrl = (url?: string | null): boolean => {
+  if (!url) return false;
+  if (url.startsWith('blob:') || url.startsWith('data:')) return false;
+
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const apiOrigin = new URL(getBaseDomain()).origin;
+      if (parsed.origin !== apiOrigin) return false;
+      const pathLower = parsed.pathname.toLowerCase();
+      return (
+        pathLower.includes('/hls/') ||
+        pathLower.endsWith('.m3u8') ||
+        pathLower.endsWith('.m3u') ||
+        pathLower.endsWith('.ts') ||
+        pathLower.endsWith('.m4s') ||
+        pathLower.endsWith('.key')
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  return /\/hls\//i.test(trimmed) || /\.(m3u8|m3u|ts|m4s|key)(\?|$)/i.test(trimmed);
+};
+
+/**
+ * Resolves a camera live stream URL using API_BASE_URL and camera ID.
+ * Moves away from legacy `/storage/` paths to `{API_BASE_URL}/Camera/{cameraId}/hls/live.m3u8`.
+ */
+export const resolveCameraUrl = (
+  url?: string | null,
+  cameraId?: string | number | null
+): string => {
+  const rawCamId =
+    cameraId !== undefined && cameraId !== null
+      ? String(cameraId).trim().replace(/^camera-/i, '')
+      : '';
+  const hasValidCamId = Boolean(rawCamId && rawCamId !== 'undefined' && rawCamId !== 'null');
+  const trimmed = (url || '').trim().replace(/\\/g, '/');
+
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) {
+    return trimmed;
+  }
+
+  const apiBase = getApiBase();
+  const baseDomain = getBaseDomain();
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const hlsMatch = parsed.pathname.match(/(\/Home_Security)?(\/Camera\/[^/]+\/hls\/.+)$/i);
+      if (hlsMatch?.[2]) {
+        return `${apiBase}${hlsMatch[2]}${parsed.search}`;
+      }
+
+      if (parsed.pathname.toLowerCase().includes('/storage/')) {
+        return hasValidCamId ? buildCameraLiveHlsUrl(rawCamId) : '';
+      }
+
+      const apiOrigin = new URL(baseDomain).origin;
+      if (parsed.origin === apiOrigin && hasValidCamId) {
+        return buildCameraLiveHlsUrl(rawCamId);
+      }
+
+      return trimmed;
+    } catch {
+      if (hasValidCamId) return buildCameraLiveHlsUrl(rawCamId);
+      return trimmed;
+    }
+  }
+
+  if (trimmed) {
+    const clean = trimmed.replace(/^\/+/, '');
+    const relHlsMatch = clean.match(/^(?:Home_Security\/)?(Camera\/[^/]+\/hls\/.+)$/i);
+    if (relHlsMatch?.[1]) {
+      return `${apiBase}/${relHlsMatch[1]}`;
+    }
+
+    if (hasValidCamId) {
+      if (/\.(m3u8|m3u)(\?|$)/i.test(clean) && !clean.includes('/') && !clean.startsWith('storage/')) {
+        return `${apiBase}/Camera/${encodeURIComponent(rawCamId)}/hls/${clean}`;
+      }
+      return buildCameraLiveHlsUrl(rawCamId);
+    }
+
+    return '';
+  }
+
+  return hasValidCamId ? buildCameraLiveHlsUrl(rawCamId) : '';
+};
+
+/**
  * Resolves any fileId, storage path, relative path, or backend file pointer
  * to the authenticated `/Files/GetFileData?fileId=...` endpoint.
  * Leaves `data:`, `blob:`, and external public HTTP/HTTPS URLs untouched.
@@ -175,10 +284,22 @@ const ensurePlayableBlob = (blob: Blob, mimeTypeHint?: string): Blob => {
   return blob;
 };
 
-const getAuthCredentials = (): { token: string; browserId: string } => {
+export const getAuthCredentials = (): { token: string; browserId: string } => {
   const token = typeof localStorage !== 'undefined' ? localStorage.getItem('token') || '' : '';
   const browserId = getBrowserId() || '';
   return { token, browserId };
+};
+
+export const getAuthenticatedRequestHeaders = (): Record<string, string> => {
+  const { token, browserId } = getAuthCredentials();
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  if (browserId) {
+    headers['X-Browser-Id'] = browserId;
+  }
+  return headers;
 };
 
 const getCacheKey = (resolvedUrl: string, token: string, browserId: string): string =>

@@ -13,6 +13,7 @@ import {
   SelectValue,
 } from './ui/select';
 import { HlsVideo } from './HlsVideo';
+import { resolveCameraUrl } from '../utils/fileAccess';
 import { WaterTank } from './WaterTank';
 import { 
   Lightbulb, 
@@ -44,15 +45,6 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { motion } from 'motion/react';
-
-const resolveCameraUrl = (url?: string | null): string => {
-  if (!url) return '';
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:')) {
-    return url;
-  }
-  const relativePath = url.startsWith('/') ? url.substring(1) : url;
-  return `https://kv5zhpcr-7190.uks1.devtunnels.ms/storage/${relativePath}`;
-};
 
 interface DeviceCardProps {
   key?: string | number;
@@ -718,7 +710,7 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                 </div>
                 {(() => {
                   const rawUrl = device.liveStreamUrl || device.streamPath;
-                  const feedUrl = rawUrl ? resolveCameraUrl(rawUrl) : "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
+                  const feedUrl = resolveCameraUrl(rawUrl, device.id) || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
                   return (
                     <HlsVideo 
                       src={feedUrl} 

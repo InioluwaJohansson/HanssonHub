@@ -126,6 +126,7 @@ import {
   inferMimeTypeFromAttachment,
   prefetchChatMedia,
   resolveAuthenticatedFileObjectUrl,
+  resolveCameraUrl,
   setActiveChatMediaScope,
 } from './utils/fileAccess';
 import { normalizeCountryDto } from './utils/countries';
@@ -357,15 +358,6 @@ const getRawId = (id: string | number | undefined): string => {
   if (id === undefined || id === null) return '';
   const s = id.toString();
   return s.includes('-') ? s.split('-')[1] : s;
-};
-
-const resolveCameraUrl = (url?: string | null): string => {
-  if (!url) return '';
-  if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('blob:')) {
-    return url;
-  }
-  const relativePath = url.startsWith('/') ? url.substring(1) : url;
-  return `https://kv5zhpcr-7190.uks1.devtunnels.ms/storage/${relativePath}`;
 };
 
 const dataURLtoFile = (dataurl: string, filename: string): File => {
@@ -3370,7 +3362,7 @@ export default function App() {
             status: isPropActive(item) ? 'active' : 'inactive',
             room: roomStr,
             section: sectionStr,
-            liveStreamUrl: item.liveStreamUrl || item.streamPath || item.url,
+            liveStreamUrl: resolveCameraUrl(item.liveStreamUrl || item.streamPath || item.url, item.id) || item.liveStreamUrl || item.streamPath || item.url,
             streamPath: item.streamPath,
             ipAddress: item.ipAddress,
             username: item.username,
@@ -3554,6 +3546,7 @@ export default function App() {
 
   const handleLoginSuccess = (userData: GetUserDto, token: string) => {
     localStorage.setItem('token', token);
+    window.dispatchEvent(new CustomEvent('auth-token-updated'));
     localStorage.setItem('userId', userData.id.toString());
     localStorage.setItem('userName', userData.userName);
     localStorage.setItem('roleName', userData.roleName);
@@ -13372,8 +13365,10 @@ export default function App() {
                 externalCameras.map((cam: any) => {
                   const deviceId = cam.id || cam.cameraName;
                   const name = cam.cameraName || cam.name || `Camera ${cam.id || ''}`;
-                  const rawUrl = cam.url || cam.liveStreamUrl || ((cameras || []).find(c => c.id.toString() === cam.id?.toString() || c.cameraName === cam.name || c.cameraName === cam.cameraName)?.liveStreamUrl);
-                  const feedUrl = rawUrl ? resolveCameraUrl(rawUrl) : "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
+                  const matchedCam = (cameras || []).find(c => c.id.toString() === cam.id?.toString() || c.cameraName === cam.name || c.cameraName === cam.cameraName);
+                  const effectiveCamId = matchedCam?.id ?? cam.id;
+                  const rawUrl = cam.url || cam.liveStreamUrl || matchedCam?.liveStreamUrl;
+                  const feedUrl = resolveCameraUrl(rawUrl, effectiveCamId) || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
                   
                   return (
                     <div 
@@ -22637,9 +22632,9 @@ export default function App() {
             const currentCameraDto = (cameras || []).find(c => c.id.toString() === rawCamId || c.cameraName === selectedCamera?.name);
             const currentDevice = devices.find(d => d.id === selectedCamera?.id);
             const isCurrentlyActive = currentDevice ? currentDevice.status === 'active' : (selectedCamera?.status === 'active');
-            const liveStreamUrl = currentCameraDto?.liveStreamUrl 
-              ? resolveCameraUrl(currentCameraDto.liveStreamUrl) 
-              : "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
+            const effectiveCamId = currentCameraDto?.id ?? rawCamId;
+            const liveStreamUrl = resolveCameraUrl(currentCameraDto?.liveStreamUrl || selectedCamera?.liveStreamUrl, effectiveCamId)
+              || "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
             const isLive = !playingRecordingPath;
             const currentVideoUrl = playingRecordingPath ? getFullImageUrl(playingRecordingPath) : liveStreamUrl;
             const recordingMimeHint = playingRecordingPath
@@ -22744,17 +22739,13 @@ export default function App() {
                         <HlsVideo
                           ref={videoRef}
                           key={currentVideoUrl}
-                          src={currentVideoUrl || undefined}
+                          src={isCameraModalOpen ? (currentVideoUrl || undefined) : undefined}
                           mimeTypeHint={!isLive ? recordingMimeHint : undefined}
-                          onMediaStateChange={
-                            !isLive
-                              ? (state) => {
-                                  setIsRecordingLoading(state.isLoading);
-                                  setRecordingLoadError(state.hasError);
-                                  recordingRetryRef.current = state.retry;
-                                }
-                              : undefined
-                          }
+                          onMediaStateChange={(state) => {
+                            setIsRecordingLoading(state.isLoading);
+                            setRecordingLoadError(state.hasError);
+                            recordingRetryRef.current = state.retry;
+                          }}
                           controls={!isLive}
                           className={cn(
                             "h-full w-full select-none bg-black",
@@ -22762,7 +22753,6 @@ export default function App() {
                             isFullscreen ? "h-screen w-screen object-contain" : ""
                           )}
                           autoPlay
-                          loop={isLive}
                           muted={isLive}
                           playsInline
                         />
@@ -22776,19 +22766,21 @@ export default function App() {
                         </div>
                       )}
 
-                      {!isLive && isRecordingLoading && (
+                      {(isCurrentlyActive || !isLive) && isRecordingLoading && (
                         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/65 backdrop-blur-xs text-white gap-2 pointer-events-none">
                           <Loader2 className="h-8 w-8 animate-spin text-cyan-400" />
                           <span className="text-xs font-mono uppercase tracking-wider text-white/90">
-                            Loading recording...
+                            {isLive ? 'Connecting to live stream...' : 'Loading recording...'}
                           </span>
                         </div>
                       )}
 
-                      {!isLive && !isRecordingLoading && recordingLoadError && (
+                      {(isCurrentlyActive || !isLive) && !isRecordingLoading && recordingLoadError && (
                         <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/80 text-white gap-3 p-6 text-center">
                           <VideoOff className="h-10 w-10 text-red-400" />
-                          <p className="text-xs font-mono text-white/85">Unable to load recording clip</p>
+                          <p className="text-xs font-mono text-white/85">
+                            {isLive ? 'Unable to load live stream' : 'Unable to load recording clip'}
+                          </p>
                           <Button
                             size="sm"
                             variant="outline"
@@ -29466,9 +29458,8 @@ export default function App() {
               (appNamesDetailList?.cameraIdNames || []).find(c => c.id === camId)?.name ||
               `Camera ${camId}`;
             const rawUrl = camDto?.liveStreamUrl;
-            const videoUrl = rawUrl
-              ? resolveCameraUrl(rawUrl)
-              : (i % 2 === 0
+            const videoUrl = resolveCameraUrl(rawUrl, camDto?.id ?? camId)
+              || (i % 2 === 0
                   ? "https://storage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4"
                   : "https://storage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4");
             const isFeedExpanded = expandedScreensaverFeedIndex === i;
