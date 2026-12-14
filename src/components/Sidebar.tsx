@@ -58,6 +58,7 @@ export type NavView =
   | 'contacts' 
   | 'all-users'
   | 'logs' 
+  | 'settings'
   | 'profile'
   | string;
 
@@ -215,9 +216,13 @@ export function Sidebar({ activeView, onViewChange, rooms, sections, userProfile
               { id: 'contacts', label: 'Contacts', icon: Contact },
               { id: 'all-users', label: 'Users', icon: UserCircle },
               { id: 'logs', label: 'Logs', icon: ClipboardList },
+              { id: 'settings', label: 'Settings', icon: Settings },
             ].filter((item) => {
               if (isRelativeOrVisitor) {
                 return false;
+              }
+              if (item.id === 'settings') {
+                return isOwner;
               }
               if (item.id === 'all-users' || item.id === 'logs') {
                 const role = userProfile?.getUserDto?.roleName;

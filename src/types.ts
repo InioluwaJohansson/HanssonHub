@@ -1260,5 +1260,28 @@ export interface ToggleCallItemsDto {
   IsSharing?: boolean;
 }
 
+export interface CreateCountryDto {
+  countryName: string;
+  countryCode: string;
+}
 
+export interface UpdateCountryDto {
+  id: number;
+  countryName: string;
+  countryCode: string;
+}
+
+export interface GetCountryDto {
+  id: number;
+  countryName: string;
+  countryCode: string;
+}
+
+export interface CountryResponseModel extends BaseResponse {
+  data: GetCountryDto;
+}
+
+export interface CountriesResponseModel extends BaseResponse {
+  data: GetCountryDto[];
+}
 

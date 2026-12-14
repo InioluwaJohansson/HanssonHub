@@ -102,7 +102,11 @@ import {
   AnswerDto,
   RejectDto,
   IceCandidateDto,
-  ToggleCallItemsDto
+  ToggleCallItemsDto,
+  CreateCountryDto,
+  GetCountryDto,
+  CountryResponseModel,
+  CountriesResponseModel
 } from './types';
 import { INITIAL_CHATS, INITIAL_CHAT_MESSAGES } from './chatData';
 import { toast, Toaster } from 'sonner';
@@ -124,6 +128,8 @@ import {
   resolveAuthenticatedFileObjectUrl,
   setActiveChatMediaScope,
 } from './utils/fileAccess';
+import { normalizeCountryDto } from './utils/countries';
+import { SettingsView } from './components/SettingsView';
 import { WaterTank } from './components/WaterTank';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
@@ -3477,6 +3483,8 @@ export default function App() {
 
   // New State
   const [logs, setLogs] = React.useState<GetLogDto[]>(INITIAL_LOGS);
+  const [countries, setCountries] = React.useState<GetCountryDto[]>([]);
+  const [countriesError, setCountriesError] = React.useState<string | null>(null);
   const [logPage, setLogPage] = React.useState<number>(1);
   const [hasMoreLogs, setHasMoreLogs] = React.useState<boolean>(true);
   const [selectedLog, setSelectedLog] = React.useState<GetLogDto | null>(null);
@@ -3613,11 +3621,14 @@ export default function App() {
       const role = userProfile.getUserDto?.roleName;
       const roleLower = role?.toLowerCase();
       const isRelativeOrVisitor = roleLower === 'relative' || roleLower === 'visitor';
+      const isOwnerRole = roleLower === 'owner' || userProfile.getUserDto?.role === Role.Owner;
 
       if (isRelativeOrVisitor) {
-        if (activeView === 'contacts' || activeView === 'all-users' || activeView === 'logs' || activeView === 'facilities' || activeView === 'facility-overview' || activeView.startsWith('facility-')) {
+        if (activeView === 'contacts' || activeView === 'all-users' || activeView === 'logs' || activeView === 'settings' || activeView === 'facilities' || activeView === 'facility-overview' || activeView.startsWith('facility-')) {
           setActiveView('dashboard');
         }
+      } else if (!isOwnerRole && activeView === 'settings') {
+        setActiveView('dashboard');
       } else if (role && role !== 'Owner' && role !== 'Wife') {
         if (activeView === 'logs' || activeView === 'all-users') {
           setActiveView('dashboard');
@@ -4020,6 +4031,74 @@ export default function App() {
   const isWifeOrChild = userProfile?.getUserDto?.role === Role.Wife || userProfile?.getUserDto?.role === Role.Child || ['wife', 'child'].includes(userProfile?.getUserDto?.roleName?.toLowerCase() || '');
   const canSeeActions = isOwner || isWifeOrChild;
   const canSeeUtilities = isOwner || isWifeOrChild;
+
+  const fetchCountries = React.useCallback(async () => {
+    setCountriesError(null);
+    setLoadingViews(prev => ({ ...prev, settings: true }));
+    try {
+      const res: any = await apiFetch<CountriesResponseModel>('/Country/GetAllCountries', { method: 'GET' });
+      if (res && (res.status === false || res.isSuccess === false)) {
+        throw new Error(res.message || 'Failed to load countries');
+      }
+      const rawList = res?.data ?? res?.Data ?? (Array.isArray(res) ? res : []);
+      if (Array.isArray(rawList)) {
+        setCountries(rawList.map(normalizeCountryDto));
+      } else {
+        setCountries([]);
+      }
+    } catch (err: any) {
+      console.error('Failed to load countries:', err);
+      setCountriesError(err?.message || 'Failed to load countries');
+    } finally {
+      setLoadingViews(prev => ({ ...prev, settings: false }));
+    }
+  }, []);
+
+  const handleAddCountry = React.useCallback(async (dto: CreateCountryDto): Promise<boolean> => {
+    try {
+      const res: any = await apiFetch<CountryResponseModel>('/Country/AddCountry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          countryName: dto.countryName,
+          countryCode: dto.countryCode,
+        }),
+      });
+      const addedRaw = res?.data ?? res?.Data;
+      if (addedRaw) {
+        const added = normalizeCountryDto(addedRaw);
+        setCountries(prev => {
+          const exists = prev.some(
+            c => c.id === added.id || c.countryCode.toUpperCase() === added.countryCode.toUpperCase()
+          );
+          return exists ? prev.map(c => (c.id === added.id ? added : c)) : [...prev, added];
+        });
+      } else {
+        await fetchCountries();
+      }
+      toast.success(`Added ${dto.countryName} (${dto.countryCode})`);
+      addLogEntry('System Configuration', `Added country ${dto.countryName} (${dto.countryCode}) in Settings`);
+      return true;
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to add country');
+      return false;
+    }
+  }, [fetchCountries, addLogEntry]);
+
+  const handleRemoveCountry = React.useCallback(async (country: GetCountryDto): Promise<boolean> => {
+    try {
+      await apiFetch(`/Country/RemoveCountry?countryId=${encodeURIComponent(String(country.id))}`, {
+        method: 'PUT',
+      });
+      setCountries(prev => prev.filter(c => c.id !== country.id));
+      toast.success(`Removed ${country.countryName} (${country.countryCode})`);
+      addLogEntry('System Configuration', `Removed country ${country.countryName} (${country.countryCode}) in Settings`);
+      return true;
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to remove country');
+      return false;
+    }
+  }, [addLogEntry]);
   const canUpdateUtilityDevice = React.useCallback((device: Pick<Device, 'type' | 'utilityType'> | null | undefined): boolean => {
     if (!device || device.type !== 'utility') return true;
     if (isOwner) return true;
@@ -4964,7 +5043,15 @@ export default function App() {
           .finally(() => setLoadingViews(prev => ({ ...prev, 'facility-actions': false })));
       }
     }
-  }, [activeView, isLoggedIn, logStartDate, logEndDate]);
+
+    // 17. Owner Settings Fetching
+    if (activeView === 'settings' && isOwner) {
+      if (!fetchedViewsRef.current['settings']) {
+        fetchedViewsRef.current['settings'] = true;
+        void fetchCountries();
+      }
+    }
+  }, [activeView, isLoggedIn, logStartDate, logEndDate, isOwner, fetchCountries]);
   const [actionForm, setActionForm] = React.useState<CreateActionDto>({
     actionName: '',
     description: '',
@@ -8335,6 +8422,24 @@ export default function App() {
       setContactCategories(prev => prev.filter(c => c.id !== deletedId));
     });
 
+    hs.on("CountryCreated", (data) => {
+      const raw = data?.data ?? data?.Data ?? data;
+      if (!raw || typeof raw !== 'object') return;
+      const created = normalizeCountryDto(raw);
+      if (!created.countryName && !created.countryCode) return;
+      setCountries(prev => {
+        const idx = prev.findIndex(
+          c =>
+            (created.id > 0 && c.id === created.id) ||
+            (created.countryCode && c.countryCode.toUpperCase() === created.countryCode.toUpperCase())
+        );
+        if (idx !== -1) {
+          return prev.map((c, i) => (i === idx ? created : c));
+        }
+        return [...prev, created];
+      });
+    });
+
     hs.on("fingerprint_received", (data) => {
         console.log("Fingerprint received", data);
         toast.info(data.message || "Fingerprint data received");
@@ -8917,6 +9022,7 @@ export default function App() {
        hs.off("ContactCategoryCreated");
        hs.off("ContactCategoryUpdated");
        hs.off("ContactCategoryDeleted");
+       hs.off("CountryCreated");
        hs.off("PersonCreated");
        hs.off("PersonUpdated");
        hs.off("PersonStatusChanged");
@@ -10112,6 +10218,8 @@ export default function App() {
         tasks.push(refreshPersons());
       } else if (activeView === 'logs') {
         tasks.push(refreshLogs(true));
+      } else if (activeView === 'settings' && isOwner) {
+        tasks.push(fetchCountries());
       } else if (activeView === 'profile') {
         tasks.push(refreshProfile());
       } else if (activeView === 'facilities' || activeView === 'facility-overview') {
@@ -12976,6 +13084,9 @@ export default function App() {
     } else if (activeView === 'logs') {
       Icon = ClipboardList;
       title = 'Activity Logs';
+    } else if (activeView === 'settings') {
+      Icon = Settings;
+      title = 'Settings';
     } else if (activeView === 'profile') {
       Icon = Settings2;
       title = 'Profile Settings';
@@ -13800,6 +13911,28 @@ export default function App() {
             </DialogContent>
           </Dialog>
         </motion.div>
+      );
+    }
+
+    if (activeView === 'settings') {
+      if (!isOwner) {
+        return (
+          <div className="flex h-[50vh] flex-col items-center justify-center space-y-4">
+            <h2 className="text-xl font-bold">Access Denied</h2>
+            <p className="text-slate-500 dark:text-zinc-400">Only the Owner role can access Settings.</p>
+          </div>
+        );
+      }
+
+      return (
+        <SettingsView
+          countries={countries}
+          isLoadingCountries={isViewLoading('settings')}
+          countriesError={countriesError}
+          onAddCountry={handleAddCountry}
+          onRemoveCountry={handleRemoveCountry}
+          onRequestAuth={requestAuth}
+        />
       );
     }
 
@@ -17258,11 +17391,18 @@ export default function App() {
       { keywords: ["contacts", "contact list"], view: 'contacts', label: "Contacts" },
       { keywords: ["all users", "users", "user list"], view: 'all-users', label: "Users" },
       { keywords: ["activity logs", "logs", "history"], view: 'logs', label: "Logs" },
-      { keywords: ["profile", "my profile", "settings"], view: 'profile', label: "Profile & Settings" }
+      { keywords: ["system settings", "settings"], view: 'settings', label: "Settings" },
+      { keywords: ["profile", "my profile", "profile settings"], view: 'profile', label: "Profile Settings" }
     ];
 
     for (const item of navMap) {
       if (item.keywords.some(kw => lower.includes(kw))) {
+        if (item.view === 'settings' && !isOwner) {
+          const denied = "Only the Owner role can access Settings.";
+          speakVoiceResponse(denied);
+          toast.error(denied);
+          return;
+        }
         if (item.view === 'facility-utilities' && !canSeeUtilities) {
           const denied = "You do not have permission to access Utilities.";
           speakVoiceResponse(denied);
