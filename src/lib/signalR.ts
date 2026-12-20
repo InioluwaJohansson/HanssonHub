@@ -1,6 +1,6 @@
 import * as signalR from "@microsoft/signalr";
 import { API_BASE_URL } from "../config";
-import { getBrowserId } from "../utils/browserId";
+import { getDeviceSessionHeaders } from "../utils/deviceInfo";
 
 let homeSecurityConnection: signalR.HubConnection | null = null;
 
@@ -28,12 +28,8 @@ export const initSignalR = () => {
     if (!homeSecurityConnection) {
         const hubHeaders: Record<string, string> = {
             "X-Tunnel-Skip-AntiPhishing-Page": "true",
+            ...getDeviceSessionHeaders(),
         };
-        Object.defineProperty(hubHeaders, "X-Browser-Id", {
-            enumerable: true,
-            configurable: true,
-            get: () => getBrowserId(),
-        });
 
         homeSecurityConnection = new signalR.HubConnectionBuilder()
             .withUrl(`${baseUrl}/HomeSecurityHub`, {

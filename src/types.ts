@@ -1285,3 +1285,43 @@ export interface CountriesResponseModel extends BaseResponse {
   data: GetCountryDto[];
 }
 
+export interface CreateDeviceSessionDto {
+  deviceName?: string | null;
+  browserName?: string | null;
+  browserVersion?: string | null;
+  operatingSystem?: string | null;
+  deviceType?: string | null;
+  deviceModel?: string | null;
+  ipAddress?: string | null;
+  countryCode?: string | null;
+}
+
+export interface GetDeviceSessionDto {
+  id: number;
+  sessionId: string;
+  browserId: string;
+  personId: number;
+  deviceName?: string | null;
+  browserName?: string | null;
+  browserVersion?: string | null;
+  operatingSystem?: string | null;
+  deviceType?: string | null;
+  deviceModel?: string | null;
+  ipAddress?: string | null;
+  countryCode?: string | null;
+  createdAt: string;
+  lastSeen: string;
+  revokedAt?: string | null;
+  isRevoked: boolean;
+  isTrusted: boolean;
+}
+
+export interface DeviceSessionResponseModel extends BaseResponse {
+  data: GetDeviceSessionDto;
+}
+
+export interface DeviceSessionsResponseModel extends BaseResponse {
+  data: GetDeviceSessionDto[];
+}
+
+

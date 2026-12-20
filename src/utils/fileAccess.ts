@@ -1,5 +1,5 @@
 import { API_BASE_URL } from '../config';
-import { getBrowserId } from './browserId';
+import { getDeviceSessionHeaders } from './deviceInfo';
 
 export enum FilePriority {
   LOW = 0,
@@ -284,34 +284,32 @@ const ensurePlayableBlob = (blob: Blob, mimeTypeHint?: string): Blob => {
   return blob;
 };
 
-export const getAuthCredentials = (): { token: string; browserId: string } => {
+export const getAuthCredentials = (): { token: string } => {
   const token = typeof localStorage !== 'undefined' ? localStorage.getItem('token') || '' : '';
-  const browserId = getBrowserId() || '';
-  return { token, browserId };
+  return { token };
 };
 
 export const getAuthenticatedRequestHeaders = (): Record<string, string> => {
-  const { token, browserId } = getAuthCredentials();
-  const headers: Record<string, string> = {};
+  const { token } = getAuthCredentials();
+  const headers: Record<string, string> = {
+    ...getDeviceSessionHeaders(),
+  };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
-  }
-  if (browserId) {
-    headers['X-Browser-Id'] = browserId;
   }
   return headers;
 };
 
-const getCacheKey = (resolvedUrl: string, token: string, browserId: string): string =>
-  `${resolvedUrl}::${token}::${browserId}`;
+const getCacheKey = (resolvedUrl: string, token: string): string =>
+  `${resolvedUrl}::${token}`;
 
 export const getCachedAuthenticatedFileUrl = (url?: string | null): string | undefined => {
   if (!url) return undefined;
   const resolved = getFullImageUrl(url) || url;
   if (!isProtectedFileUrl(resolved)) return resolved;
-  const { token, browserId } = getAuthCredentials();
-  if (!token || !browserId) return undefined;
-  return objectUrlCache.get(getCacheKey(resolved, token, browserId));
+  const { token } = getAuthCredentials();
+  if (!token) return undefined;
+  return objectUrlCache.get(getCacheKey(resolved, token));
 };
 
 const MIME_EXTENSION_MAP: Record<string, string> = {
@@ -388,8 +386,8 @@ async function fetchAuthenticatedFileWithMeta(
     };
   }
 
-  const { token, browserId } = getAuthCredentials();
-  if (!token || !browserId) {
+  const { token } = getAuthCredentials();
+  if (!token) {
     throw new Error('Authentication credentials are missing.');
   }
 
@@ -398,7 +396,7 @@ async function fetchAuthenticatedFileWithMeta(
     headers: {
       accept: '*/*',
       Authorization: `Bearer ${token}`,
-      'X-Browser-Id': browserId,
+      ...getDeviceSessionHeaders(),
     },
     referrerPolicy: 'strict-origin-when-cross-origin',
   });
@@ -443,9 +441,9 @@ export async function fetchAuthenticatedFileForDownload(
   );
 
   if (isProtectedFileUrl(resolved)) {
-    const { token, browserId } = getAuthCredentials();
-    if (token && browserId) {
-      const key = getCacheKey(resolved, token, browserId);
+    const { token } = getAuthCredentials();
+    if (token) {
+      const key = getCacheKey(resolved, token);
       const objectUrl = URL.createObjectURL(blob);
       objectUrlCache.set(key, objectUrl);
       return {
@@ -563,10 +561,10 @@ export function resolveAuthenticatedFileObjectUrl(
   const resolved = getFullImageUrl(url) || url;
   if (!isProtectedFileUrl(resolved)) return Promise.resolve(resolved);
 
-  const { token, browserId } = getAuthCredentials();
-  if (!token || !browserId) return Promise.resolve(undefined);
+  const { token } = getAuthCredentials();
+  if (!token) return Promise.resolve(undefined);
 
-  const key = getCacheKey(resolved, token, browserId);
+  const key = getCacheKey(resolved, token);
   const cached = objectUrlCache.get(key);
   if (cached && !options.forceRetry) return Promise.resolve(cached);
 

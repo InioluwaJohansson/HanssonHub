@@ -12,6 +12,7 @@ import {
   GripVertical,
   ArrowRight,
   ShieldCheck,
+  Laptop,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from './ui/button';
@@ -26,14 +27,18 @@ import {
 } from './ui/dialog';
 import {
   CreateCountryDto,
+  GenericNames,
   GetCountryDto,
+  GetDeviceSessionDto,
+  GetPersonDto,
 } from '../types';
 import {
   getKnownCountries,
   KnownCountry,
 } from '../utils/countries';
+import { DeviceSessionsPanel } from './DeviceSessionsPanel';
 
-type SettingsSection = 'countries';
+type SettingsSection = 'countries' | 'devices';
 
 const FLAG_COMPONENTS = FlagIcons as unknown as Record<
   string,
@@ -82,6 +87,17 @@ interface SettingsViewProps {
   onAddCountry: (dto: CreateCountryDto) => Promise<boolean>;
   onRemoveCountry: (country: GetCountryDto) => Promise<boolean>;
   onRequestAuth: (action: () => void) => void;
+  deviceSessions: GetDeviceSessionDto[];
+  isLoadingDevices: boolean;
+  devicesError: string | null;
+  onRefreshDevices: () => void;
+  onRevokeDeviceSession: (sessionId: string) => Promise<boolean>;
+  onAcceptDeviceSession?: (sessionId: string) => Promise<boolean>;
+  allUsers?: GetPersonDto[];
+  personIdNames?: GenericNames[];
+  currentPersonId?: string | number | null;
+  currentSessionId?: string | null;
+  currentBrowserId?: string | null;
 }
 
 export function SettingsView({
@@ -91,6 +107,17 @@ export function SettingsView({
   onAddCountry,
   onRemoveCountry,
   onRequestAuth,
+  deviceSessions,
+  isLoadingDevices,
+  devicesError,
+  onRefreshDevices,
+  onRevokeDeviceSession,
+  onAcceptDeviceSession,
+  allUsers = [],
+  personIdNames = [],
+  currentPersonId,
+  currentSessionId,
+  currentBrowserId,
 }: SettingsViewProps) {
   const [activeSection, setActiveSection] = React.useState<SettingsSection>('countries');
 
@@ -242,6 +269,11 @@ export function SettingsView({
     });
   };
 
+  const activeDevicesCount = React.useMemo(
+    () => (deviceSessions || []).filter((d) => !d.isRevoked).length,
+    [deviceSessions]
+  );
+
   const settingsSections: Array<{
     id: SettingsSection;
     label: string;
@@ -255,6 +287,13 @@ export function SettingsView({
       description: 'Allowed countries & ISO codes',
       icon: Globe,
       count: countries.length,
+    },
+    {
+      id: 'devices',
+      label: 'Devices',
+      description: 'Signed-in sessions & access',
+      icon: Laptop,
+      count: activeDevicesCount,
     },
   ];
 
@@ -276,12 +315,14 @@ export function SettingsView({
             </h1>
           </div>
           <p className="text-sm text-slate-500 dark:text-zinc-400">
-            Configure allowed regional countries and ISO country codes.
+            Configure allowed regional countries and monitor user device sessions.
           </p>
         </div>
 
         <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums whitespace-nowrap shrink-0">
           <span>{countries.length} {countries.length === 1 ? 'Country' : 'Countries'}</span>
+          <span aria-hidden="true">·</span>
+          <span>{activeDevicesCount} Active {activeDevicesCount === 1 ? 'Device' : 'Devices'}</span>
         </div>
       </div>
 
@@ -330,7 +371,23 @@ export function SettingsView({
 
         {/* Active Settings Section Surface */}
         <section className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-card overflow-hidden">
-          <div>
+          {activeSection === 'devices' ? (
+            <DeviceSessionsPanel
+              mode="all"
+              sessions={deviceSessions}
+              isLoading={isLoadingDevices}
+              error={devicesError}
+              onRefresh={onRefreshDevices}
+              onRevokeSession={onRevokeDeviceSession}
+              onAcceptSession={onAcceptDeviceSession}
+              allUsers={allUsers}
+              personIdNames={personIdNames}
+              currentPersonId={currentPersonId}
+              currentSessionId={currentSessionId}
+              currentBrowserId={currentBrowserId}
+            />
+          ) : (
+            <div>
             {/* Section Header with Global Icon and Drag Note */}
             <div className="flex flex-col gap-3 p-6 border-b border-slate-200 dark:border-zinc-800">
               <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -582,7 +639,8 @@ export function SettingsView({
                 </div>
               </div>
             </div>
-          </div>
+            </div>
+          )}
         </section>
       </div>
 

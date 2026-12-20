@@ -106,14 +106,16 @@ import {
   CreateCountryDto,
   GetCountryDto,
   CountryResponseModel,
-  CountriesResponseModel
+  CountriesResponseModel,
+  GetDeviceSessionDto,
+  DeviceSessionResponseModel,
+  DeviceSessionsResponseModel
 } from './types';
 import { INITIAL_CHATS, INITIAL_CHAT_MESSAGES } from './chatData';
 import { toast, Toaster } from 'sonner';
 import { GetUserDto } from './api/types';
 import { API_BASE_URL } from './config';
 import { apiFetch } from './api/client';
-import { clearBrowserId, extractBrowserId, setBrowserId } from './utils/browserId';
 import { ScrollArea } from './components/ui/scroll-area';
 import { HlsVideo } from './components/HlsVideo';
 import { AuthImg, AuthVideo, useAuthenticatedMediaState, useAuthenticatedMediaUrl } from './components/AuthMedia';
@@ -130,7 +132,14 @@ import {
   setActiveChatMediaScope,
 } from './utils/fileAccess';
 import { normalizeCountryDto } from './utils/countries';
+import {
+  getCurrentJwtSessionIdentifiers,
+  normalizeDeviceSessionDto,
+  refreshDeviceSessionHighEntropyInfo,
+} from './utils/deviceInfo';
 import { SettingsView } from './components/SettingsView';
+import { DeviceSessionsPanel } from './components/DeviceSessionsPanel';
+import { DeviceVerificationTray } from './components/DeviceVerificationTray';
 import { WaterTank } from './components/WaterTank';
 import { Badge } from './components/ui/badge';
 import { Button } from './components/ui/button';
@@ -225,6 +234,7 @@ import {
   Save,
   CheckCircle2,
   Smartphone,
+  Laptop,
   MessageSquare,
   Send,
   Paperclip,
@@ -3477,6 +3487,11 @@ export default function App() {
   const [logs, setLogs] = React.useState<GetLogDto[]>(INITIAL_LOGS);
   const [countries, setCountries] = React.useState<GetCountryDto[]>([]);
   const [countriesError, setCountriesError] = React.useState<string | null>(null);
+  const [deviceSessions, setDeviceSessions] = React.useState<GetDeviceSessionDto[]>([]);
+  const [isLoadingDeviceSessions, setIsLoadingDeviceSessions] = React.useState<boolean>(false);
+  const [deviceSessionsError, setDeviceSessionsError] = React.useState<string | null>(null);
+  const [pendingDeviceVerifications, setPendingDeviceVerifications] = React.useState<GetDeviceSessionDto[]>([]);
+  const [profileSectionTab, setProfileSectionTab] = React.useState<'account' | 'devices'>('account');
   const [logPage, setLogPage] = React.useState<number>(1);
   const [hasMoreLogs, setHasMoreLogs] = React.useState<boolean>(true);
   const [selectedLog, setSelectedLog] = React.useState<GetLogDto | null>(null);
@@ -3539,8 +3554,9 @@ export default function App() {
     // We only clear out bad session state here, requiring explicit login
     const token = localStorage.getItem('token');
     if (!token || token === "undefined" || token === "null") {
-       clearBrowserId();
        localStorage.clear();
+    } else {
+       void refreshDeviceSessionHighEntropyInfo();
     }
   }, []);
 
@@ -3577,7 +3593,6 @@ export default function App() {
   React.useEffect(() => {
     const handleAuthExpired = () => {
       const remembered = localStorage.getItem('remembered_users_list');
-      clearBrowserId();
       void resetSignalRConnection();
       localStorage.clear();
       sessionStorage.clear();
@@ -3588,6 +3603,9 @@ export default function App() {
       setIsLoggedIn(false);
       setUserDto(null);
       setUserProfile(null);
+      setDeviceSessions([]);
+      setPendingDeviceVerifications([]);
+      setProfileSectionTab('account');
       setChats([]);
       setChatMessages([]);
       setActiveChatId(null);
@@ -3696,7 +3714,6 @@ export default function App() {
 
     const remembered = localStorage.getItem('remembered_users_list');
     clearAuthenticatedFileCache();
-    clearBrowserId();
     void resetSignalRConnection();
     localStorage.clear();
     sessionStorage.clear();
@@ -3707,6 +3724,9 @@ export default function App() {
     setIsLoggedIn(false);
     setUserDto(null);
     setUserProfile(null);
+    setDeviceSessions([]);
+    setPendingDeviceVerifications([]);
+    setProfileSectionTab('account');
     setChats([]);
     setChatMessages([]);
     setActiveChatId(null);
@@ -3714,6 +3734,8 @@ export default function App() {
     authFailedAttemptsRef.current = 0;
     toast.success("Successfully logged out");
   };
+  const handleLogoutRef = React.useRef(handleLogout);
+  handleLogoutRef.current = handleLogout;
 
   const addLogEntry = React.useCallback((actionType: string, logDetails: string) => {
     const newLog: GetLogDto = {
@@ -4092,6 +4114,111 @@ export default function App() {
       return false;
     }
   }, [addLogEntry]);
+
+  const fetchDeviceSessions = React.useCallback(async (asOwner?: boolean) => {
+    const ownerMode = asOwner ?? isOwner;
+    setDeviceSessionsError(null);
+    setIsLoadingDeviceSessions(true);
+    try {
+      if (ownerMode && allUsers.length === 0) {
+        apiFetch('/Person/GetAllPersons', { method: 'POST' })
+          .then((personsRes: any) => {
+            if (personsRes && Array.isArray(personsRes.data)) {
+              setAllUsers(personsRes.data);
+            }
+          })
+          .catch(() => {});
+      }
+
+      const endpoint = ownerMode
+        ? '/DeviceSession/GetAllDeviceSessions'
+        : '/DeviceSession/GetDeviceSessionByPerson';
+      const res: any = await apiFetch<DeviceSessionsResponseModel>(endpoint, { method: 'GET' });
+      if (res && (res.status === false || res.isSuccess === false)) {
+        throw new Error(res.message || 'Failed to load device sessions');
+      }
+      const rawList = res?.data ?? res?.Data ?? (Array.isArray(res) ? res : []);
+      if (Array.isArray(rawList)) {
+        setDeviceSessions(rawList.map(normalizeDeviceSessionDto));
+      } else {
+        setDeviceSessions([]);
+      }
+    } catch (err: any) {
+      console.error('Failed to load device sessions:', err);
+      setDeviceSessionsError(err?.message || 'Failed to load device sessions');
+    } finally {
+      setIsLoadingDeviceSessions(false);
+    }
+  }, [isOwner, allUsers.length]);
+
+  const handleAcceptDeviceSession = React.useCallback(async (sessionId: string): Promise<boolean> => {
+    if (!sessionId) return false;
+    try {
+      const res: any = await apiFetch<DeviceSessionResponseModel>(
+        `/DeviceSession/AcceptDeviceSession?sessionId=${encodeURIComponent(sessionId)}`,
+        { method: 'POST', body: '' }
+      );
+      const updatedRaw = res?.data ?? res?.Data;
+      if (updatedRaw && typeof updatedRaw === 'object') {
+        const updated = normalizeDeviceSessionDto(updatedRaw);
+        setDeviceSessions(prev => {
+          const exists = prev.some(s => s.sessionId === updated.sessionId || (updated.id > 0 && s.id === updated.id));
+          return exists
+            ? prev.map(s => (s.sessionId === updated.sessionId || (updated.id > 0 && s.id === updated.id) ? updated : s))
+            : [updated, ...prev];
+        });
+      } else {
+        setDeviceSessions(prev =>
+          prev.map(s => (s.sessionId === sessionId ? { ...s, isTrusted: true } : s))
+        );
+      }
+      setPendingDeviceVerifications(prev => prev.filter(v => v.sessionId !== sessionId));
+      toast.success('Device session verified and trusted.');
+      addLogEntry('Device Security', `Accepted device session ${sessionId}`);
+      return true;
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to verify device session');
+      return false;
+    }
+  }, [addLogEntry]);
+
+  const handleRevokeDeviceSession = React.useCallback(async (sessionId: string): Promise<boolean> => {
+    if (!sessionId) return false;
+    try {
+      const res: any = await apiFetch<DeviceSessionResponseModel>(
+        `/DeviceSession/RevokeDeviceSession?sessionId=${encodeURIComponent(sessionId)}`,
+        { method: 'PUT' }
+      );
+      const updatedRaw = res?.data ?? res?.Data;
+      const nowIso = new Date().toISOString();
+      if (updatedRaw && typeof updatedRaw === 'object') {
+        const updated = normalizeDeviceSessionDto(updatedRaw);
+        setDeviceSessions(prev =>
+          prev.map(s => (s.sessionId === updated.sessionId || (updated.id > 0 && s.id === updated.id) ? updated : s))
+        );
+      } else {
+        setDeviceSessions(prev =>
+          prev.map(s => (s.sessionId === sessionId ? { ...s, isRevoked: true, revokedAt: nowIso } : s))
+        );
+      }
+      setPendingDeviceVerifications(prev => prev.filter(v => v.sessionId !== sessionId));
+      toast.success('Device session revoked.');
+      addLogEntry('Device Security', `Revoked device session ${sessionId}`);
+
+      const { sessionId: jwtSessionId } = getCurrentJwtSessionIdentifiers();
+      if (jwtSessionId && jwtSessionId === sessionId) {
+        handleLogoutRef.current?.();
+      }
+      return true;
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to revoke device session');
+      return false;
+    }
+  }, [addLogEntry]);
+
+  const dismissPendingVerification = React.useCallback((sessionId: string) => {
+    setPendingDeviceVerifications(prev => prev.filter(v => v.sessionId !== sessionId));
+  }, []);
   const canUpdateUtilityDevice = React.useCallback((device: Pick<Device, 'type' | 'utilityType'> | null | undefined): boolean => {
     if (!device || device.type !== 'utility') return true;
     if (isOwner) return true;
@@ -4947,6 +5074,11 @@ export default function App() {
           }
         })
         .catch(err => console.error("Failed to load user profile", err));
+
+      if (!isOwner && !fetchedViewsRef.current['profile-devices']) {
+        fetchedViewsRef.current['profile-devices'] = true;
+        void fetchDeviceSessions(false);
+      }
     }
 
     // 14. Externals Page Fetching
@@ -5042,9 +5174,10 @@ export default function App() {
       if (!fetchedViewsRef.current['settings']) {
         fetchedViewsRef.current['settings'] = true;
         void fetchCountries();
+        void fetchDeviceSessions(true);
       }
     }
-  }, [activeView, isLoggedIn, logStartDate, logEndDate, isOwner, fetchCountries]);
+  }, [activeView, isLoggedIn, logStartDate, logEndDate, isOwner, fetchCountries, fetchDeviceSessions]);
   const [actionForm, setActionForm] = React.useState<CreateActionDto>({
     actionName: '',
     description: '',
@@ -8433,6 +8566,178 @@ export default function App() {
       });
     });
 
+    hs.on("CountryRemoved", (data) => {
+      if (data === undefined || data === null) return;
+      const raw = (typeof data === 'object' ? (data?.data ?? data?.Data ?? data) : data);
+      if (raw === undefined || raw === null) return;
+
+      if (typeof raw === 'number' || typeof raw === 'string') {
+        const targetId = String(raw).trim();
+        if (!targetId) return;
+        setCountries(prev => prev.filter(c => c.id.toString() !== targetId));
+        return;
+      }
+
+      if (typeof raw === 'object') {
+        const removed = normalizeCountryDto(raw);
+        const explicitId = raw.countryId ?? raw.CountryId ?? raw.id ?? raw.Id;
+        const targetId = explicitId !== undefined && explicitId !== null ? String(explicitId).trim() : '';
+        const targetCode = removed.countryCode ? removed.countryCode.toUpperCase() : '';
+        const targetName = removed.countryName ? removed.countryName.toLowerCase() : '';
+
+        setCountries(prev =>
+          prev.filter(c => {
+            if (targetId && Number(targetId) > 0 && c.id.toString() === targetId) return false;
+            if (targetCode && c.countryCode.toUpperCase() === targetCode) return false;
+            if (targetName && c.countryName.toLowerCase() === targetName) return false;
+            return true;
+          })
+        );
+      }
+    });
+
+    const isCurrentOwner = () => {
+      const roleVal = userProfileRef.current?.getUserDto?.role;
+      const roleName = userProfileRef.current?.getUserDto?.roleName?.toLowerCase();
+      return roleVal === Role.Owner || roleName === 'owner';
+    };
+
+    const upsertDeviceSession = (rawData: any) => {
+      const raw = rawData?.data ?? rawData?.Data ?? rawData;
+      if (!raw || typeof raw !== 'object') return null;
+      const dto = normalizeDeviceSessionDto(raw);
+      if (!dto.sessionId && !dto.id) return null;
+      setDeviceSessions(prev => {
+        const idx = prev.findIndex(
+          s => (s.sessionId && dto.sessionId && s.sessionId === dto.sessionId) || (dto.id > 0 && s.id === dto.id)
+        );
+        if (idx !== -1) {
+          return prev.map((s, i) => (i === idx ? dto : s));
+        }
+        return [dto, ...prev];
+      });
+      return dto;
+    };
+
+    hs.on("DeviceSessionCreated", (data: any) => {
+      if (!isCurrentOwner()) return;
+      upsertDeviceSession(data);
+    });
+
+    hs.on("DeviceSessionUpdated", (data: any) => {
+      const raw = data?.data ?? data?.Data ?? data;
+      const dto = raw && typeof raw === 'object' ? normalizeDeviceSessionDto(raw) : null;
+      if (!dto) return;
+      const currentPersonId =
+        userProfileRef.current?.id ??
+        userProfileRef.current?.getUserDto?.personId ??
+        localStorage.getItem('personId');
+      if (isCurrentOwner() || (currentPersonId && String(dto.personId) === String(currentPersonId))) {
+        upsertDeviceSession(dto);
+      }
+    });
+
+    hs.on("DeviceSessionAccepted", (data: any) => {
+      const raw = data?.data ?? data?.Data ?? data;
+      const dto = raw && typeof raw === 'object' ? normalizeDeviceSessionDto(raw) : null;
+      if (!dto) return;
+      const currentPersonId =
+        userProfileRef.current?.id ??
+        userProfileRef.current?.getUserDto?.personId ??
+        localStorage.getItem('personId');
+      if (isCurrentOwner() || (currentPersonId && String(dto.personId) === String(currentPersonId))) {
+        upsertDeviceSession(dto);
+      }
+    });
+
+    hs.on("VerifyDeviceSession", (...args: any[]) => {
+      let targetPersonId: any = null;
+      let payload: any = null;
+      if (args.length >= 2 && (typeof args[0] === 'number' || typeof args[0] === 'string')) {
+        targetPersonId = args[0];
+        payload = args[1];
+      } else {
+        payload = args[0];
+      }
+      const raw = payload?.data ?? payload?.Data ?? payload;
+      if (!raw || typeof raw !== 'object') return;
+      const dto = normalizeDeviceSessionDto(raw);
+      if (!dto.sessionId && !dto.id) return;
+
+      const currentPersonId =
+        userProfileRef.current?.id ??
+        userProfileRef.current?.getUserDto?.personId ??
+        localStorage.getItem('personId');
+      const resolvedTargetPerson = targetPersonId ?? (dto.personId > 0 ? dto.personId : null);
+      if (
+        resolvedTargetPerson !== null &&
+        resolvedTargetPerson !== undefined &&
+        currentPersonId !== null &&
+        currentPersonId !== undefined &&
+        String(resolvedTargetPerson) !== String(currentPersonId)
+      ) {
+        return;
+      }
+
+      setPendingDeviceVerifications(prev => {
+        const idx = prev.findIndex(
+          v => (v.sessionId && dto.sessionId && v.sessionId === dto.sessionId) || (dto.id > 0 && v.id === dto.id)
+        );
+        if (idx !== -1) {
+          return prev.map((v, i) => (i === idx ? dto : v));
+        }
+        return [...prev, dto];
+      });
+    });
+
+    hs.on("RevokeDeviceSession", (data: any) => {
+      const raw = data?.data ?? data?.Data ?? data;
+      if (!raw || typeof raw !== 'object') return;
+      const revokedSessionId = raw.sessionId ?? raw.SessionId ?? '';
+      const revokedBrowserId = raw.browserId ?? raw.BrowserId ?? '';
+      const revokedPersonId = raw.personId ?? raw.PersonId ?? null;
+
+      if (revokedSessionId) {
+        const nowIso = new Date().toISOString();
+        setDeviceSessions(prev =>
+          prev.map(s =>
+            s.sessionId === String(revokedSessionId)
+              ? { ...s, isRevoked: true, revokedAt: s.revokedAt || nowIso }
+              : s
+          )
+        );
+        setPendingDeviceVerifications(prev =>
+          prev.filter(v => v.sessionId !== String(revokedSessionId))
+        );
+      }
+
+      const { sessionId: jwtSessionId, browserId: jwtBrowserId, personId: jwtPersonId } =
+        getCurrentJwtSessionIdentifiers();
+      const currentPersonId =
+        userProfileRef.current?.id ??
+        userProfileRef.current?.getUserDto?.personId ??
+        jwtPersonId;
+
+      if (
+        revokedPersonId !== null &&
+        revokedPersonId !== undefined &&
+        currentPersonId !== null &&
+        currentPersonId !== undefined &&
+        String(revokedPersonId) !== String(currentPersonId)
+      ) {
+        return;
+      }
+
+      const hasJwtIdentifiers = Boolean(jwtSessionId || jwtBrowserId);
+      const matchesSession = Boolean(jwtSessionId && revokedSessionId && String(jwtSessionId) === String(revokedSessionId));
+      const matchesBrowser = Boolean(jwtBrowserId && revokedBrowserId && String(jwtBrowserId) === String(revokedBrowserId));
+
+      if ((hasJwtIdentifiers && (matchesSession || matchesBrowser)) || (!hasJwtIdentifiers && currentPersonId !== null && String(revokedPersonId) === String(currentPersonId))) {
+        toast.error("This device session has been revoked. Logging out...");
+        handleLogoutRef.current?.();
+      }
+    });
+
     hs.on("fingerprint_received", (data) => {
         console.log("Fingerprint received", data);
         toast.info(data.message || "Fingerprint data received");
@@ -8927,45 +9232,7 @@ export default function App() {
       }
     });
 
-    hsWrapper.on("RefreshedBrowserId", (...args: any[]) => {
-      console.log("RefreshedBrowserId event received from SignalR hub:", args);
-      const currentUserId =
-        userProfileRef.current?.getUserDto?.id ??
-        localStorage.getItem('userId');
-
-      let targetUserId: any = null;
-      let payload: any = null;
-
-      if (args.length >= 2) {
-        targetUserId = args[0];
-        payload = args[1];
-      } else if (args.length === 1) {
-        payload = args[0];
-        if (payload && typeof payload === 'object') {
-          targetUserId = payload.userId ?? payload.UserId ?? null;
-        }
-      }
-
-      if (
-        targetUserId !== undefined &&
-        targetUserId !== null &&
-        String(targetUserId).trim() !== '' &&
-        currentUserId !== undefined &&
-        currentUserId !== null &&
-        String(currentUserId).trim() !== '' &&
-        String(targetUserId) !== String(currentUserId)
-      ) {
-        return;
-      }
-
-      const nextBrowserId = extractBrowserId(payload);
-      if (nextBrowserId) {
-        setBrowserId(nextBrowserId);
-      }
-    });
-
     return () => {
-       hsWrapper.off("RefreshedBrowserId");
        hs.off("HighLevelLogOut");
        hs.off("LogOut");
        hs.off("ActionCreated");
@@ -9016,6 +9283,12 @@ export default function App() {
        hs.off("ContactCategoryUpdated");
        hs.off("ContactCategoryDeleted");
        hs.off("CountryCreated");
+       hs.off("CountryRemoved");
+       hs.off("DeviceSessionCreated");
+       hs.off("DeviceSessionUpdated");
+       hs.off("DeviceSessionAccepted");
+       hs.off("VerifyDeviceSession");
+       hs.off("RevokeDeviceSession");
        hs.off("PersonCreated");
        hs.off("PersonUpdated");
        hs.off("PersonStatusChanged");
@@ -10212,9 +10485,12 @@ export default function App() {
       } else if (activeView === 'logs') {
         tasks.push(refreshLogs(true));
       } else if (activeView === 'settings' && isOwner) {
-        tasks.push(fetchCountries());
+        tasks.push(fetchCountries(), fetchDeviceSessions(true));
       } else if (activeView === 'profile') {
         tasks.push(refreshProfile());
+        if (!isOwner) {
+          tasks.push(fetchDeviceSessions(false));
+        }
       } else if (activeView === 'facilities' || activeView === 'facility-overview') {
         tasks.push(
           refreshSections(),
@@ -13919,6 +14195,7 @@ export default function App() {
         );
       }
 
+      const { sessionId: jwtSessionId, browserId: jwtBrowserId } = getCurrentJwtSessionIdentifiers();
       return (
         <SettingsView
           countries={countries}
@@ -13927,6 +14204,17 @@ export default function App() {
           onAddCountry={handleAddCountry}
           onRemoveCountry={handleRemoveCountry}
           onRequestAuth={requestAuth}
+          deviceSessions={deviceSessions}
+          isLoadingDevices={isLoadingDeviceSessions}
+          devicesError={deviceSessionsError}
+          onRefreshDevices={() => void fetchDeviceSessions(true)}
+          onRevokeDeviceSession={handleRevokeDeviceSession}
+          onAcceptDeviceSession={handleAcceptDeviceSession}
+          allUsers={allUsers}
+          personIdNames={appNamesDetailList?.personIdNames || []}
+          currentPersonId={userProfile?.id ?? userProfile?.getUserDto?.personId}
+          currentSessionId={jwtSessionId}
+          currentBrowserId={jwtBrowserId}
         />
       );
     }
@@ -14187,6 +14475,9 @@ export default function App() {
           </div>
         );
       }
+      const { sessionId: jwtSessionId, browserId: jwtBrowserId } = getCurrentJwtSessionIdentifiers();
+      const activeOwnDevicesCount = deviceSessions.filter(d => !d.isRevoked).length;
+
       return (
         <motion.div
           key="profile"
@@ -14194,20 +14485,84 @@ export default function App() {
           animate={{ opacity: 1, y: 0 }}
           className="max-w-7xl mx-auto space-y-8"
         >
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-3">
-              <UserCircle className="h-8 w-8 text-primary" />
-              <h1 className="text-3xl font-bold tracking-tight">
-                {userProfile.getPersonDetailsDto.firstName} {userProfile.getPersonDetailsDto.lastName} Profile
-              </h1>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center gap-3">
+                <UserCircle className="h-8 w-8 text-primary" />
+                <h1 className="text-3xl font-bold tracking-tight">
+                  {userProfile.getPersonDetailsDto.firstName} {userProfile.getPersonDetailsDto.lastName} Profile
+                </h1>
+              </div>
+              <p className="text-slate-500 dark:text-zinc-400">
+                {!isOwner
+                  ? 'Manage your account information, linked devices, and security settings.'
+                  : 'Manage your account information and security settings.'}
+              </p>
             </div>
-            <p className="text-slate-500 dark:text-zinc-400">Manage your account information and security settings.</p>
+
+            {!isOwner && (
+              <div
+                role="tablist"
+                aria-label="Profile sections"
+                className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-zinc-900 self-start sm:self-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={profileSectionTab === 'account'}
+                  onClick={() => setProfileSectionTab('account')}
+                  className={cn(
+                    'flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer',
+                    profileSectionTab === 'account'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100'
+                  )}
+                >
+                  <UserCircle className="h-3.5 w-3.5" />
+                  Account
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={profileSectionTab === 'devices'}
+                  onClick={() => {
+                    setProfileSectionTab('devices');
+                    void fetchDeviceSessions(false);
+                  }}
+                  className={cn(
+                    'flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums',
+                    profileSectionTab === 'devices'
+                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
+                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-100'
+                  )}
+                >
+                  <Laptop className="h-3.5 w-3.5" />
+                  Devices ({activeOwnDevicesCount})
+                </button>
+              </div>
+            )}
           </div>
 
-          <Card className="overflow-hidden border-none shadow-2xl bg-card/50 backdrop-blur-md">
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-0">
-              {/* Left Column: Form Details */}
-              <div className="md:col-span-3 p-8 space-y-8 order-2 md:order-1">
+          {!isOwner && profileSectionTab === 'devices' ? (
+            <Card className="overflow-hidden border border-slate-200 dark:border-zinc-800 bg-card shadow-sm">
+              <DeviceSessionsPanel
+                mode="person"
+                sessions={deviceSessions}
+                isLoading={isLoadingDeviceSessions}
+                error={deviceSessionsError}
+                onRefresh={() => void fetchDeviceSessions(false)}
+                onRevokeSession={handleRevokeDeviceSession}
+                onAcceptSession={handleAcceptDeviceSession}
+                currentPersonId={userProfile?.id ?? userProfile?.getUserDto?.personId}
+                currentSessionId={jwtSessionId}
+                currentBrowserId={jwtBrowserId}
+              />
+            </Card>
+          ) : (
+            <Card className="overflow-hidden border-none shadow-2xl bg-card/50 backdrop-blur-md">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-0">
+                {/* Left Column: Form Details */}
+                <div className="md:col-span-3 p-8 space-y-8 order-2 md:order-1">
                 <div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
                   <div className="space-y-2">
                     <Label className="flex items-center gap-2">
@@ -14719,6 +15074,7 @@ export default function App() {
               </div>
             </div>
           </Card>
+          )}
         </motion.div>
       );
     }
@@ -17983,6 +18339,12 @@ export default function App() {
   return (
     <div className="flex h-screen w-full bg-background text-foreground overflow-hidden font-sans relative">
       <Toaster position="bottom-right" theme={theme} duration={4000} />
+      <DeviceVerificationTray
+        verifications={pendingDeviceVerifications}
+        onAccept={handleAcceptDeviceSession}
+        onRevoke={handleRevokeDeviceSession}
+        onDismiss={dismissPendingVerification}
+      />
       
       {/* Backdrop overlay for mobile & tablet slide-over sidebar */}
       {!isSidebarCollapsed && (

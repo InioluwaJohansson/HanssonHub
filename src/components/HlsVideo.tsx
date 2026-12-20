@@ -122,12 +122,11 @@ export const HlsVideo = React.forwardRef<HTMLVideoElement, HlsVideoProps>(
           return;
         }
         const headers = getAuthenticatedRequestHeaders();
-        if (headers['Authorization']) {
-          xhr.setRequestHeader('Authorization', headers['Authorization']);
-        }
-        if (headers['X-Browser-Id']) {
-          xhr.setRequestHeader('X-Browser-Id', headers['X-Browser-Id']);
-        }
+        Object.entries(headers).forEach(([key, value]) => {
+          if (value) {
+            xhr.setRequestHeader(key, value);
+          }
+        });
       };
 
       const buildAuthenticatedFetchRequest = (
@@ -139,12 +138,11 @@ export const HlsVideo = React.forwardRef<HTMLVideoElement, HlsVideoProps>(
         }
         const headers = new Headers(initParams?.headers);
         const authHeaders = getAuthenticatedRequestHeaders();
-        if (authHeaders['Authorization']) {
-          headers.set('Authorization', authHeaders['Authorization']);
-        }
-        if (authHeaders['X-Browser-Id']) {
-          headers.set('X-Browser-Id', authHeaders['X-Browser-Id']);
-        }
+        Object.entries(authHeaders).forEach(([key, value]) => {
+          if (value) {
+            headers.set(key, value);
+          }
+        });
         return new Request(context.url, { ...initParams, headers });
       };
 
