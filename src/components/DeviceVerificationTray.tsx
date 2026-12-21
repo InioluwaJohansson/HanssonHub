@@ -135,14 +135,19 @@ export function DeviceVerificationTray({
               </div>
 
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400 pt-0.5 tabular-nums">
-                <span className="inline-flex items-center gap-1">
-                  {session.isTrusted ? (
-                    <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                  ) : (
-                    <ShieldAlert className="h-3 w-3 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-                  )}
-                  {session.isTrusted ? 'Trusted' : 'Unverified'}
-                </span>
+                {(() => {
+                  const isEffectivelyTrusted = Boolean(session.isTrusted && !session.isRevoked);
+                  return (
+                    <span className="inline-flex items-center gap-1">
+                      {isEffectivelyTrusted ? (
+                        <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      ) : (
+                        <ShieldAlert className="h-3 w-3 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                      )}
+                      {isEffectivelyTrusted ? 'Trusted' : session.isRevoked ? 'Not Trusted' : 'Unverified'}
+                    </span>
+                  );
+                })()}
 
                 <span className="inline-flex items-center gap-1">
                   {session.isRevoked ? (

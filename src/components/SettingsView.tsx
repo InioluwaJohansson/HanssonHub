@@ -15,6 +15,7 @@ import {
   Laptop,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { Badge } from './ui/badge';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
 import {
@@ -89,6 +90,7 @@ interface SettingsViewProps {
   onRequestAuth: (action: () => void) => void;
   deviceSessions: GetDeviceSessionDto[];
   isLoadingDevices: boolean;
+  hasLoadedDevices?: boolean;
   devicesError: string | null;
   onRefreshDevices: () => void;
   onRevokeDeviceSession: (sessionId: string) => Promise<boolean>;
@@ -98,6 +100,10 @@ interface SettingsViewProps {
   currentPersonId?: string | number | null;
   currentSessionId?: string | null;
   currentBrowserId?: string | null;
+  currentUserImageUrl?: string | null;
+  currentUserDisplayName?: string | null;
+  currentUserUsername?: string | null;
+  currentUserRoleName?: string | null;
 }
 
 export function SettingsView({
@@ -109,6 +115,7 @@ export function SettingsView({
   onRequestAuth,
   deviceSessions,
   isLoadingDevices,
+  hasLoadedDevices = false,
   devicesError,
   onRefreshDevices,
   onRevokeDeviceSession,
@@ -118,6 +125,10 @@ export function SettingsView({
   currentPersonId,
   currentSessionId,
   currentBrowserId,
+  currentUserImageUrl,
+  currentUserDisplayName,
+  currentUserUsername,
+  currentUserRoleName,
 }: SettingsViewProps) {
   const [activeSection, setActiveSection] = React.useState<SettingsSection>('countries');
 
@@ -319,10 +330,19 @@ export function SettingsView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums whitespace-nowrap shrink-0">
-          <span>{countries.length} {countries.length === 1 ? 'Country' : 'Countries'}</span>
-          <span aria-hidden="true">·</span>
-          <span>{activeDevicesCount} Active {activeDevicesCount === 1 ? 'Device' : 'Devices'}</span>
+        <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+          <Badge
+            variant="secondary"
+            className="h-7 px-3 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 border-none font-bold text-[10px] uppercase tracking-wider tabular-nums shrink-0"
+          >
+            {countries.length} Allowed
+          </Badge>
+          <Badge
+            variant="secondary"
+            className="h-7 px-3 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 border-none font-bold text-[10px] uppercase tracking-wider tabular-nums shrink-0"
+          >
+            {activeDevicesCount} Active
+          </Badge>
         </div>
       </div>
 
@@ -370,12 +390,19 @@ export function SettingsView({
         </nav>
 
         {/* Active Settings Section Surface */}
-        <section className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-card overflow-hidden">
+        <section
+          className={cn(
+            activeSection === 'devices'
+              ? 'bg-transparent border-0 rounded-none'
+              : 'rounded-xl border border-slate-200 dark:border-zinc-800 bg-card overflow-hidden'
+          )}
+        >
           {activeSection === 'devices' ? (
             <DeviceSessionsPanel
               mode="all"
               sessions={deviceSessions}
               isLoading={isLoadingDevices}
+              hasRetrieved={hasLoadedDevices}
               error={devicesError}
               onRefresh={onRefreshDevices}
               onRevokeSession={onRevokeDeviceSession}
@@ -385,6 +412,10 @@ export function SettingsView({
               currentPersonId={currentPersonId}
               currentSessionId={currentSessionId}
               currentBrowserId={currentBrowserId}
+              currentUserImageUrl={currentUserImageUrl}
+              currentUserDisplayName={currentUserDisplayName}
+              currentUserUsername={currentUserUsername}
+              currentUserRoleName={currentUserRoleName}
             />
           ) : (
             <div>
@@ -397,8 +428,14 @@ export function SettingsView({
                     Countries
                   </h2>
                 </div>
-                <div className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums whitespace-nowrap">
-                  {availableKnownCountries.length} available · {countries.length} allowed
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 tabular-nums whitespace-nowrap">
+                  <span>{availableKnownCountries.length} available</span>
+                  <Badge
+                    variant="secondary"
+                    className="h-7 px-3 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 border-none font-bold text-[10px] uppercase tracking-wider tabular-nums shrink-0"
+                  >
+                    {countries.length} allowed
+                  </Badge>
                 </div>
               </div>
 
@@ -535,9 +572,12 @@ export function SettingsView({
                     )}
                   </div>
 
-                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-zinc-400 shrink-0">
+                  <Badge
+                    variant="secondary"
+                    className="h-7 px-3 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 border-none font-bold text-[10px] uppercase tracking-wider tabular-nums shrink-0"
+                  >
                     {configuredCountriesSorted.length} allowed
-                  </span>
+                  </Badge>
                 </div>
 
                 {/* Drop Target Cue Banner while Dragging */}

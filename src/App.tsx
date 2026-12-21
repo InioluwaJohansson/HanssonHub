@@ -115,7 +115,7 @@ import { INITIAL_CHATS, INITIAL_CHAT_MESSAGES } from './chatData';
 import { toast, Toaster } from 'sonner';
 import { GetUserDto } from './api/types';
 import { API_BASE_URL } from './config';
-import { apiFetch } from './api/client';
+import api, { apiFetch } from './api/client';
 import { ScrollArea } from './components/ui/scroll-area';
 import { HlsVideo } from './components/HlsVideo';
 import { AuthImg, AuthVideo, useAuthenticatedMediaState, useAuthenticatedMediaUrl } from './components/AuthMedia';
@@ -134,6 +134,7 @@ import {
 import { normalizeCountryDto } from './utils/countries';
 import {
   getCurrentJwtSessionIdentifiers,
+  getDeviceSessionHeaders,
   normalizeDeviceSessionDto,
   refreshDeviceSessionHighEntropyInfo,
 } from './utils/deviceInfo';
@@ -3489,6 +3490,8 @@ export default function App() {
   const [countriesError, setCountriesError] = React.useState<string | null>(null);
   const [deviceSessions, setDeviceSessions] = React.useState<GetDeviceSessionDto[]>([]);
   const [isLoadingDeviceSessions, setIsLoadingDeviceSessions] = React.useState<boolean>(false);
+  const [hasLoadedDeviceSessions, setHasLoadedDeviceSessions] = React.useState<boolean>(false);
+  const deviceSessionsRetrievedRef = React.useRef<boolean>(false);
   const [deviceSessionsError, setDeviceSessionsError] = React.useState<string | null>(null);
   const [pendingDeviceVerifications, setPendingDeviceVerifications] = React.useState<GetDeviceSessionDto[]>([]);
   const [profileSectionTab, setProfileSectionTab] = React.useState<'account' | 'devices'>('account');
@@ -3549,6 +3552,8 @@ export default function App() {
     userProfileRef.current = userProfile;
   }, [userProfile]);
 
+  const hasCheckedLocationOnLoadRef = React.useRef<boolean>(false);
+
   // Auto-login removed as requested to ensure no requests run before explicit login success
   React.useEffect(() => {
     // We only clear out bad session state here, requiring explicit login
@@ -3557,6 +3562,15 @@ export default function App() {
        localStorage.clear();
     } else {
        void refreshDeviceSessionHighEntropyInfo();
+    }
+
+    if (!hasCheckedLocationOnLoadRef.current) {
+      hasCheckedLocationOnLoadRef.current = true;
+      void api.get('/Country/GetLocation', {
+        headers: {
+          accept: '*/*',
+        },
+      }).catch(() => {});
     }
   }, []);
 
@@ -3604,6 +3618,8 @@ export default function App() {
       setUserDto(null);
       setUserProfile(null);
       setDeviceSessions([]);
+      deviceSessionsRetrievedRef.current = false;
+      setHasLoadedDeviceSessions(false);
       setPendingDeviceVerifications([]);
       setProfileSectionTab('account');
       setChats([]);
@@ -3712,6 +3728,8 @@ export default function App() {
       });
     } catch (e) {}
 
+    const logoutToken = localStorage.getItem('token');
+    const logoutDeviceHeaders = getDeviceSessionHeaders();
     const remembered = localStorage.getItem('remembered_users_list');
     clearAuthenticatedFileCache();
     void resetSignalRConnection();
@@ -3725,6 +3743,8 @@ export default function App() {
     setUserDto(null);
     setUserProfile(null);
     setDeviceSessions([]);
+    deviceSessionsRetrievedRef.current = false;
+    setHasLoadedDeviceSessions(false);
     setPendingDeviceVerifications([]);
     setProfileSectionTab('account');
     setChats([]);
@@ -3733,6 +3753,16 @@ export default function App() {
     setAuthFailedAttempts(0);
     authFailedAttemptsRef.current = 0;
     toast.success("Successfully logged out");
+
+    if (logoutToken) {
+      void api.post('/User/Logout', '', {
+        headers: {
+          accept: '*/*',
+          Authorization: `Bearer ${logoutToken}`,
+          ...logoutDeviceHeaders,
+        },
+      }).catch(() => {});
+    }
   };
   const handleLogoutRef = React.useRef(handleLogout);
   handleLogoutRef.current = handleLogout;
@@ -4115,7 +4145,10 @@ export default function App() {
     }
   }, [addLogEntry]);
 
-  const fetchDeviceSessions = React.useCallback(async (asOwner?: boolean) => {
+  const fetchDeviceSessions = React.useCallback(async (asOwner?: boolean, force?: boolean) => {
+    if (!force && deviceSessionsRetrievedRef.current) {
+      return;
+    }
     const ownerMode = asOwner ?? isOwner;
     setDeviceSessionsError(null);
     setIsLoadingDeviceSessions(true);
@@ -4143,6 +4176,8 @@ export default function App() {
       } else {
         setDeviceSessions([]);
       }
+      deviceSessionsRetrievedRef.current = true;
+      setHasLoadedDeviceSessions(true);
     } catch (err: any) {
       console.error('Failed to load device sessions:', err);
       setDeviceSessionsError(err?.message || 'Failed to load device sessions');
@@ -10485,10 +10520,13 @@ export default function App() {
       } else if (activeView === 'logs') {
         tasks.push(refreshLogs(true));
       } else if (activeView === 'settings' && isOwner) {
-        tasks.push(fetchCountries(), fetchDeviceSessions(true));
+        tasks.push(fetchCountries());
+        if (!deviceSessionsRetrievedRef.current) {
+          tasks.push(fetchDeviceSessions(true));
+        }
       } else if (activeView === 'profile') {
         tasks.push(refreshProfile());
-        if (!isOwner) {
+        if (!isOwner && !deviceSessionsRetrievedRef.current) {
           tasks.push(fetchDeviceSessions(false));
         }
       } else if (activeView === 'facilities' || activeView === 'facility-overview') {
@@ -14206,8 +14244,9 @@ export default function App() {
           onRequestAuth={requestAuth}
           deviceSessions={deviceSessions}
           isLoadingDevices={isLoadingDeviceSessions}
+          hasLoadedDevices={hasLoadedDeviceSessions}
           devicesError={deviceSessionsError}
-          onRefreshDevices={() => void fetchDeviceSessions(true)}
+          onRefreshDevices={() => void fetchDeviceSessions(true, true)}
           onRevokeDeviceSession={handleRevokeDeviceSession}
           onAcceptDeviceSession={handleAcceptDeviceSession}
           allUsers={allUsers}
@@ -14215,6 +14254,10 @@ export default function App() {
           currentPersonId={userProfile?.id ?? userProfile?.getUserDto?.personId}
           currentSessionId={jwtSessionId}
           currentBrowserId={jwtBrowserId}
+          currentUserImageUrl={userProfile?.getPersonDetailsDto?.imageUrl}
+          currentUserDisplayName={`${userProfile?.getPersonDetailsDto?.firstName || ''} ${userProfile?.getPersonDetailsDto?.lastName || ''}`.trim() || userProfile?.getUserDto?.userName}
+          currentUserUsername={userProfile?.getUserDto?.userName}
+          currentUserRoleName={userProfile?.getUserDto?.roleName}
         />
       );
     }
@@ -14527,7 +14570,10 @@ export default function App() {
                   aria-selected={profileSectionTab === 'devices'}
                   onClick={() => {
                     setProfileSectionTab('devices');
-                    void fetchDeviceSessions(false);
+                    if (!deviceSessionsRetrievedRef.current && !fetchedViewsRef.current['profile-devices']) {
+                      fetchedViewsRef.current['profile-devices'] = true;
+                      void fetchDeviceSessions(false);
+                    }
                   }}
                   className={cn(
                     'flex items-center gap-2 px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer tabular-nums',
@@ -14549,13 +14595,20 @@ export default function App() {
                 mode="person"
                 sessions={deviceSessions}
                 isLoading={isLoadingDeviceSessions}
+                hasRetrieved={hasLoadedDeviceSessions}
                 error={deviceSessionsError}
-                onRefresh={() => void fetchDeviceSessions(false)}
+                onRefresh={() => void fetchDeviceSessions(false, true)}
                 onRevokeSession={handleRevokeDeviceSession}
                 onAcceptSession={handleAcceptDeviceSession}
                 currentPersonId={userProfile?.id ?? userProfile?.getUserDto?.personId}
                 currentSessionId={jwtSessionId}
                 currentBrowserId={jwtBrowserId}
+                allUsers={allUsers}
+                personIdNames={appNamesDetailList?.personIdNames || []}
+                currentUserImageUrl={userProfile?.getPersonDetailsDto?.imageUrl}
+                currentUserDisplayName={`${userProfile?.getPersonDetailsDto?.firstName || ''} ${userProfile?.getPersonDetailsDto?.lastName || ''}`.trim() || userProfile?.getUserDto?.userName}
+                currentUserUsername={userProfile?.getUserDto?.userName}
+                currentUserRoleName={userProfile?.getUserDto?.roleName}
               />
             </Card>
           ) : (
@@ -30829,9 +30882,9 @@ export default function App() {
                       {sortedGroups.map(group => (
                         <div
                           key={group.key}
-                          className="w-[calc(50%-0.5rem)] min-w-[calc(50%-0.5rem)] h-full shrink-0 snap-start flex flex-col rounded-xl border bg-muted/20 overflow-hidden"
+                          className="w-[calc(50%-0.5rem)] min-w-[calc(50%-0.5rem)] h-full shrink-0 snap-start flex flex-col"
                         >
-                          <div className="flex items-center justify-between px-3.5 py-2.5 border-b bg-card/70 shrink-0">
+                          <div className="flex items-center justify-between px-1 py-2.5 border-b shrink-0">
                             <span className="text-xs font-bold tracking-wide text-foreground flex items-center gap-2 truncate">
                               {group.icon}
                               {group.label}
@@ -30840,7 +30893,7 @@ export default function App() {
                               {group.items.length}
                             </Badge>
                           </div>
-                          <div className="flex-1 min-h-0 p-3 overflow-y-auto">
+                          <div className="flex-1 min-h-0 py-3 px-0.5 overflow-y-auto">
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                               {group.items.map(item => (
                                 <button
