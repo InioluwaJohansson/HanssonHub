@@ -31,7 +31,31 @@ import {
 } from './ui/select';
 import { AuthImg } from './AuthMedia';
 import { getFullImageUrl } from '../utils/fileAccess';
-import { GenericNames, GetDeviceSessionDto, GetPersonDto } from '../types';
+import { GenericNames, GetDeviceSessionDto, GetPersonDto, Role } from '../types';
+
+function getRoleRank(role?: Role | number | null, roleName?: string | null): number {
+  if (typeof role === 'number' && role >= Role.Owner && role <= Role.Visitor) {
+    return role;
+  }
+  const normalized = (roleName || '').trim().toLowerCase();
+  if (normalized === 'owner') return Role.Owner;
+  if (normalized === 'wife') return Role.Wife;
+  if (normalized === 'child') return Role.Child;
+  if (normalized === 'relative') return Role.Relative;
+  if (normalized === 'visitor') return Role.Visitor;
+  return 99;
+}
+
+function formatRoleLabel(role?: Role | number | null, roleName?: string | null): string | undefined {
+  if (roleName?.trim()) return roleName.trim();
+  const rank = getRoleRank(role, roleName);
+  if (rank === Role.Owner) return 'Owner';
+  if (rank === Role.Wife) return 'Wife';
+  if (rank === Role.Child) return 'Child';
+  if (rank === Role.Relative) return 'Relative';
+  if (rank === Role.Visitor) return 'Visitor';
+  return undefined;
+}
 
 export function DeviceTypeIcon({
   deviceType,
@@ -161,9 +185,11 @@ export function DeviceSessionsPanel({
 
   const resolvePersonInfo = React.useCallback(
     (personId: number): {
+      personId: number;
       displayName: string;
       username?: string;
       roleName?: string;
+      roleRank: number;
       imageUrl?: string | null;
       initials: string;
     } => {
@@ -176,10 +202,13 @@ export function DeviceSessionsPanel({
       if (matchedUser) {
         const fullName = `${matchedUser.getPersonDetailsDto?.firstName || ''} ${matchedUser.getPersonDetailsDto?.lastName || ''}`.trim();
         const displayName = fullName || matchedUser.getUserDto?.userName || `User #${personId}`;
+        const roleRank = getRoleRank(matchedUser.getUserDto?.role, matchedUser.getUserDto?.roleName);
         return {
+          personId,
           displayName,
           username: matchedUser.getUserDto?.userName,
-          roleName: matchedUser.getUserDto?.roleName,
+          roleName: formatRoleLabel(matchedUser.getUserDto?.role, matchedUser.getUserDto?.roleName),
+          roleRank,
           imageUrl: matchedUser.getPersonDetailsDto?.imageUrl || null,
           initials: computeInitials(displayName),
         };
@@ -191,12 +220,15 @@ export function DeviceSessionsPanel({
         currentPersonId !== null &&
         String(personId) === String(currentPersonId);
 
-      if (isSelf && (currentUserDisplayName || currentUserUsername || currentUserImageUrl)) {
+      if (isSelf && (currentUserDisplayName || currentUserUsername || currentUserImageUrl || currentUserRoleName)) {
         const displayName = currentUserDisplayName || currentUserUsername || fallback?.name || `User #${personId}`;
+        const roleRank = getRoleRank(null, currentUserRoleName);
         return {
+          personId,
           displayName,
           username: currentUserUsername || undefined,
-          roleName: currentUserRoleName || undefined,
+          roleName: formatRoleLabel(null, currentUserRoleName),
+          roleRank,
           imageUrl: currentUserImageUrl || fallback?.imageUrl || null,
           initials: computeInitials(displayName),
         };
@@ -204,18 +236,23 @@ export function DeviceSessionsPanel({
 
       if (fallback?.name) {
         return {
+          personId,
           displayName: fallback.name,
+          roleRank: 99,
           imageUrl: fallback.imageUrl || null,
           initials: computeInitials(fallback.name),
         };
       }
 
-      if (mode === 'person' && (currentUserDisplayName || currentUserUsername || currentUserImageUrl)) {
+      if (mode === 'person' && (currentUserDisplayName || currentUserUsername || currentUserImageUrl || currentUserRoleName)) {
         const displayName = currentUserDisplayName || currentUserUsername || `User #${personId}`;
+        const roleRank = getRoleRank(null, currentUserRoleName);
         return {
+          personId,
           displayName,
           username: currentUserUsername || undefined,
-          roleName: currentUserRoleName || undefined,
+          roleName: formatRoleLabel(null, currentUserRoleName),
+          roleRank,
           imageUrl: currentUserImageUrl || null,
           initials: computeInitials(displayName),
         };
@@ -223,7 +260,9 @@ export function DeviceSessionsPanel({
 
       const displayName = `User #${personId}`;
       return {
+        personId,
         displayName,
+        roleRank: 99,
         imageUrl: null,
         initials: 'U',
       };
@@ -233,14 +272,30 @@ export function DeviceSessionsPanel({
 
   const sortedSessions = React.useMemo(() => {
     return [...(sessions || [])].sort((a, b) => {
+      const personA = resolvePersonInfo(a.personId);
+      const personB = resolvePersonInfo(b.personId);
+
+      if (personA.roleRank !== personB.roleRank) {
+        return personA.roleRank - personB.roleRank;
+      }
+
+      if (a.personId !== b.personId) {
+        const nameCmp = personA.displayName.localeCompare(personB.displayName, undefined, {
+          sensitivity: 'base',
+        });
+        if (nameCmp !== 0) return nameCmp;
+        return a.personId - b.personId;
+      }
+
       const aRevoked = a.isRevoked ? 1 : 0;
       const bRevoked = b.isRevoked ? 1 : 0;
       if (aRevoked !== bRevoked) return aRevoked - bRevoked;
+
       const aTime = new Date(a.lastSeen || a.createdAt || 0).getTime();
       const bTime = new Date(b.lastSeen || b.createdAt || 0).getTime();
       return bTime - aTime;
     });
-  }, [sessions]);
+  }, [sessions, resolvePersonInfo]);
 
   const counts = React.useMemo(() => {
     const all = sortedSessions.length;
@@ -281,6 +336,36 @@ export function DeviceSessionsPanel({
       return haystack.includes(q);
     });
   }, [sortedSessions, sortFilter, searchQuery, resolvePersonInfo]);
+
+  const userSegments = React.useMemo(() => {
+    const groups: Array<{
+      personId: number;
+      person: ReturnType<typeof resolvePersonInfo>;
+      sessions: GetDeviceSessionDto[];
+      activeCount: number;
+    }> = [];
+    const groupMap = new Map<number, (typeof groups)[number]>();
+
+    for (const session of filteredSessions) {
+      let group = groupMap.get(session.personId);
+      if (!group) {
+        group = {
+          personId: session.personId,
+          person: resolvePersonInfo(session.personId),
+          sessions: [],
+          activeCount: 0,
+        };
+        groupMap.set(session.personId, group);
+        groups.push(group);
+      }
+      group.sessions.push(session);
+      if (!session.isRevoked) {
+        group.activeCount += 1;
+      }
+    }
+
+    return groups;
+  }, [filteredSessions, resolvePersonInfo]);
 
   const handleRevokeClick = async (sessionId: string) => {
     if (!sessionId || pendingActionMap[sessionId]) return;
@@ -474,6 +559,265 @@ export function DeviceSessionsPanel({
                 : 'Signed-in browser and device sessions will appear here.'}
             </p>
           </div>
+        ) : mode === 'all' ? (
+          <div className="space-y-8">
+            {userSegments.map((segment) => (
+              <section key={`user-segment-${segment.personId}`} className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-2.5 border-b border-slate-200/80 dark:border-zinc-800/80">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <SessionUserAvatar
+                      imageUrl={segment.person.imageUrl}
+                      displayName={segment.person.displayName}
+                      initials={segment.person.initials}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                          {segment.person.displayName}
+                        </h3>
+                        {segment.person.roleName && (
+                          <Badge
+                            variant="secondary"
+                            className="h-5 px-2 rounded-full text-[10px] font-bold uppercase tracking-wider bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300 border-none"
+                          >
+                            {segment.person.roleName}
+                          </Badge>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                        {segment.person.username
+                          ? `@${segment.person.username}`
+                          : `Person #${segment.personId}`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <Badge
+                    variant="secondary"
+                    className="h-7 px-3 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 border-none font-bold text-[10px] uppercase tracking-wider tabular-nums shrink-0"
+                  >
+                    {segment.sessions.length} {segment.sessions.length === 1 ? 'Device' : 'Devices'}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                  {segment.sessions.map((session) => {
+                    const person = segment.person;
+                    const pendingAction = pendingActionMap[session.sessionId];
+                    const isCurrentSession =
+                      (currentSessionId && session.sessionId && session.sessionId === currentSessionId) ||
+                      (currentBrowserId && session.browserId && session.browserId === currentBrowserId);
+
+                    const isEffectivelyTrusted = Boolean(session.isTrusted && !session.isRevoked);
+                    const showTrustButton =
+                      !session.isTrusted &&
+                      !session.isRevoked &&
+                      Boolean(onAcceptSession);
+
+                    const deviceTitle =
+                      session.deviceName ||
+                      session.deviceModel ||
+                      `${session.browserName || 'Unknown Browser'} (${session.deviceType || 'Device'})`;
+
+                    const browserLabel = [session.browserName, session.browserVersion]
+                      .filter(Boolean)
+                      .join(' ');
+
+                    return (
+                      <article
+                        key={session.sessionId || session.id}
+                        className={cn(
+                          'flex flex-col justify-between gap-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-background/60 dark:bg-zinc-900/40 p-4 transition-all duration-200 ease-out hover:scale-[1.015] hover:shadow-lg hover:bg-slate-50/70 dark:hover:bg-zinc-900/70',
+                          session.isRevoked && 'opacity-75'
+                        )}
+                      >
+                        <div className="space-y-3.5 min-w-0">
+                          {/* User Identity Row with Profile Picture + Device Type Icon */}
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <SessionUserAvatar
+                                imageUrl={person.imageUrl}
+                                displayName={person.displayName}
+                                initials={person.initials}
+                              />
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                                  {person.displayName}
+                                </div>
+                                <div className="text-xs text-slate-500 dark:text-zinc-400 truncate">
+                                  {[
+                                    person.username ? `@${person.username}` : null,
+                                    person.roleName,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ') || `Person #${session.personId}`}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div
+                              className={cn(
+                                'flex h-9 w-9 items-center justify-center rounded-lg border shrink-0',
+                                session.isRevoked
+                                  ? 'border-red-200 dark:border-red-900/60 bg-red-50/60 dark:bg-red-950/30 text-red-600 dark:text-red-400'
+                                  : isEffectivelyTrusted
+                                  ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/60 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-400'
+                                  : 'border-amber-200 dark:border-amber-900/60 bg-amber-50/60 dark:bg-amber-950/30 text-amber-600 dark:text-amber-400'
+                              )}
+                              title={`Device Type: ${session.deviceType || 'Unknown'}`}
+                            >
+                              <DeviceTypeIcon deviceType={session.deviceType} className="h-4 w-4" />
+                            </div>
+                          </div>
+
+                          {/* Device Title & Hardware/Browser Specs */}
+                          <div className="space-y-1 min-w-0 pt-2 border-t border-slate-100 dark:border-zinc-800/80">
+                            <div className="flex items-center justify-between gap-2">
+                              <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                                {deviceTitle}
+                              </h4>
+                              {isCurrentSession && (
+                                <span className="text-[11px] font-medium text-primary shrink-0">
+                                  Current Session
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-600 dark:text-zinc-400">
+                              <span>{session.deviceType || 'Unknown Type'}</span>
+                              {session.deviceModel && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{session.deviceModel}</span>
+                                </>
+                              )}
+                              {browserLabel && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{browserLabel}</span>
+                                </>
+                              )}
+                              {session.operatingSystem && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{session.operatingSystem}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Status Indicators (Icons for IsTrusted & IsRevoked) + Location & Timestamps */}
+                          <div className="space-y-1.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
+                              <span
+                                className={cn(
+                                  'inline-flex items-center gap-1.5 font-medium',
+                                  isEffectivelyTrusted
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : session.isRevoked
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                )}
+                              >
+                                {isEffectivelyTrusted ? (
+                                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                )}
+                                {isEffectivelyTrusted ? 'Trusted' : session.isRevoked ? 'Not Trusted' : 'Unverified'}
+                              </span>
+
+                              <span
+                                className={cn(
+                                  'inline-flex items-center gap-1.5 font-medium',
+                                  session.isRevoked
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-slate-600 dark:text-zinc-300'
+                                )}
+                              >
+                                {session.isRevoked ? (
+                                  <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <CheckCircle2
+                                    className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                {session.isRevoked ? 'Revoked' : 'Active'}
+                              </span>
+                            </div>
+
+                            {(session.ipAddress || session.countryCode) && (
+                              <div className="inline-flex items-center gap-1.5 text-slate-500 dark:text-zinc-400 font-mono tabular-nums truncate max-w-full">
+                                <Globe className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                <span className="truncate">
+                                  {[session.ipAddress, session.countryCode].filter(Boolean).join(' · ')}
+                                </span>
+                              </div>
+                            )}
+
+                            <div className="flex items-start gap-1.5 text-slate-500 dark:text-zinc-400 tabular-nums">
+                              <Clock className="h-3.5 w-3.5 shrink-0 mt-0.5" aria-hidden="true" />
+                              <span>
+                                Last seen {formatSessionTimestamp(session.lastSeen || session.createdAt)}
+                                {session.isRevoked && session.revokedAt
+                                  ? ` · Revoked ${formatSessionTimestamp(session.revokedAt)}`
+                                  : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Card Footer Actions: Green / Red Borders with Transparent Background */}
+                        <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-zinc-800/80">
+                          {showTrustButton && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={Boolean(pendingAction)}
+                              onClick={() => handleAcceptClick(session.sessionId)}
+                              className="h-8 gap-1.5 text-xs bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-800 dark:hover:text-emerald-300"
+                            >
+                              {pendingAction === 'accept' ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <ShieldCheck className="h-3.5 w-3.5" />
+                              )}
+                              Trust Device
+                            </Button>
+                          )}
+
+                          {!session.isRevoked ? (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              disabled={Boolean(pendingAction)}
+                              onClick={() => handleRevokeClick(session.sessionId)}
+                              className="h-8 gap-1.5 text-xs bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300"
+                            >
+                              {pendingAction === 'revoke' ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Ban className="h-3.5 w-3.5" />
+                              )}
+                              Revoke Device
+                            </Button>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-600 dark:text-red-400">
+                              <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                              Credentials Revoked
+                            </span>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </section>
+            ))}
+          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
             {filteredSessions.map((session) => {
@@ -506,7 +850,7 @@ export function DeviceSessionsPanel({
                 <article
                   key={session.sessionId || session.id}
                   className={cn(
-                    'flex flex-col justify-between gap-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-background/60 dark:bg-zinc-900/40 p-4 transition-colors hover:bg-slate-50/70 dark:hover:bg-zinc-900/70',
+                    'flex flex-col justify-between gap-4 rounded-xl border border-slate-200 dark:border-zinc-800 bg-background/60 dark:bg-zinc-900/40 p-4 transition-all duration-200 ease-out hover:scale-[1.015] hover:shadow-lg hover:bg-slate-50/70 dark:hover:bg-zinc-900/70',
                     session.isRevoked && 'opacity-75'
                   )}
                 >
@@ -647,7 +991,7 @@ export function DeviceSessionsPanel({
                     </div>
                   </div>
 
-                  {/* Card Footer Actions */}
+                  {/* Card Footer Actions: Green / Red Borders with Transparent Background */}
                   <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-zinc-800/80">
                     {showTrustButton && (
                       <Button
@@ -656,7 +1000,7 @@ export function DeviceSessionsPanel({
                         size="sm"
                         disabled={Boolean(pendingAction)}
                         onClick={() => handleAcceptClick(session.sessionId)}
-                        className="h-8 gap-1.5 text-xs border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                        className="h-8 gap-1.5 text-xs bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-800 dark:hover:text-emerald-300"
                       >
                         {pendingAction === 'accept' ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -670,11 +1014,11 @@ export function DeviceSessionsPanel({
                     {!session.isRevoked ? (
                       <Button
                         type="button"
-                        variant="destructive"
+                        variant="outline"
                         size="sm"
                         disabled={Boolean(pendingAction)}
                         onClick={() => handleRevokeClick(session.sessionId)}
-                        className="h-8 gap-1.5 text-xs"
+                        className="h-8 gap-1.5 text-xs bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300"
                       >
                         {pendingAction === 'revoke' ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />

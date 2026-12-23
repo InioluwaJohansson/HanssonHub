@@ -18546,15 +18546,7 @@ export default function App() {
 
   return (
     <div className="flex h-screen w-full bg-background text-foreground overflow-hidden font-sans relative">
-      <Toaster position="bottom-right" theme={theme} duration={4000} />
-      <DeviceVerificationTray
-        verifications={pendingDeviceVerifications}
-        onAccept={handleAcceptDeviceSession}
-        onRevoke={handleRevokeDeviceSession}
-        onDismiss={dismissPendingVerification}
-        allUsers={allUsers}
-        personIdNames={appNamesDetailList?.personIdNames || []}
-      />
+      <Toaster position="bottom-right" theme={theme} duration={4000} style={{ zIndex: 9999 }} />
       
       {/* Backdrop overlay for mobile & tablet slide-over sidebar */}
       {!isSidebarCollapsed && (
@@ -29824,7 +29816,7 @@ export default function App() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <div className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-3 pointer-events-none items-end">
+      <div className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-3 pointer-events-none items-end w-[calc(100vw-3rem)] max-w-[340px]">
         <AnimatePresence>
           {(chatPopups || []).map((popup) => {
             const sender = (allUsers || []).find(u => u.id === popup.senderPersonId);
@@ -29861,7 +29853,7 @@ export default function App() {
                   scale: 0.95,
                   transition: { duration: 0.2, ease: "easeOut" }
                 }}
-                className="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-full shadow-xl p-3 pl-3 pr-6 w-auto max-w-[85vw] md:max-w-[340px] min-w-[260px] pointer-events-auto border-2 border-slate-300 dark:border-zinc-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/90 transition-colors flex gap-3.5 items-center text-slate-900 dark:text-zinc-100"
+                className="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-full shadow-xl p-3 pl-3 pr-6 w-full pointer-events-auto border-2 border-slate-300 dark:border-zinc-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/90 transition-colors flex gap-3.5 items-center text-slate-900 dark:text-zinc-100"
                 onClick={() => {
                   setActiveChatId(popup.chatId);
                   setIsChatModalOpen(true);
@@ -29889,6 +29881,16 @@ export default function App() {
             );
           })}
         </AnimatePresence>
+
+        <DeviceVerificationTray
+          inline
+          verifications={pendingDeviceVerifications}
+          onAccept={handleAcceptDeviceSession}
+          onRevoke={handleRevokeDeviceSession}
+          onDismiss={dismissPendingVerification}
+          allUsers={allUsers}
+          personIdNames={appNamesDetailList?.personIdNames || []}
+        />
       </div>
 
       {activeCall && !isCallModalOpen && isCallActive(activeCall) && (
@@ -30247,7 +30249,7 @@ export default function App() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className={cn(
-                "fixed inset-0 z-[9999] cursor-pointer overflow-hidden transition-colors",
+                "fixed inset-0 z-[100000] cursor-pointer overflow-hidden transition-colors",
                 isDarkTheme ? "bg-black" : "bg-slate-100"
               )}
               onDoubleClick={() => setIsScreensaverOpen(false)}

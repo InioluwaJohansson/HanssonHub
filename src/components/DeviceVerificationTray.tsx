@@ -25,6 +25,7 @@ interface DeviceVerificationTrayProps {
   onDismiss: (sessionId: string) => void;
   allUsers?: GetPersonDto[];
   personIdNames?: GenericNames[];
+  inline?: boolean;
 }
 
 function formatVerifyTime(value?: string | null): string {
@@ -51,9 +52,10 @@ export function DeviceVerificationTray({
   onDismiss,
   allUsers = [],
   personIdNames = [],
+  inline = false,
 }: DeviceVerificationTrayProps) {
   const [submittingMap, setSubmittingMap] = React.useState<Record<string, 'accept' | 'revoke'>>({});
-  const [collapsedMap, setCollapsedMap] = React.useState<Record<string, boolean>>({});
+  const [expandedMap, setExpandedMap] = React.useState<Record<string, boolean>>({});
 
   if (!verifications || verifications.length === 0) {
     return null;
@@ -90,19 +92,29 @@ export function DeviceVerificationTray({
     return null;
   };
 
-  const toggleCollapsed = (cardKey: string) => {
-    setCollapsedMap((prev) => ({
+  const toggleExpanded = (cardKey: string) => {
+    setExpandedMap((prev) => ({
       ...prev,
       [cardKey]: !prev[cardKey],
     }));
   };
 
-  const handleAction = async (sessionId: string, action: 'accept' | 'revoke') => {
+  const clearCardUiState = (cardKey: string) => {
+    setExpandedMap((prev) => {
+      if (!(cardKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[cardKey];
+      return next;
+    });
+  };
+
+  const handleAction = async (sessionId: string, cardKey: string, action: 'accept' | 'revoke') => {
     if (!sessionId || submittingMap[sessionId]) return;
     setSubmittingMap((prev) => ({ ...prev, [sessionId]: action }));
     try {
       const ok = action === 'accept' ? await onAccept(sessionId) : await onRevoke(sessionId);
       if (ok) {
+        clearCardUiState(cardKey);
         onDismiss(sessionId);
       }
     } finally {
@@ -114,16 +126,27 @@ export function DeviceVerificationTray({
     }
   };
 
+  const handleDismissCard = (sessionId: string, cardKey: string) => {
+    clearCardUiState(cardKey);
+    onDismiss(sessionId);
+  };
+
   return (
     <aside
       aria-live="assertive"
       aria-label="High priority device session verification notifications"
-      className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-[10050] flex flex-col gap-3 items-end w-[calc(100vw-2rem)] max-w-sm pointer-events-none"
+      className={cn(
+        'flex flex-col gap-3 items-end pointer-events-none',
+        inline
+          ? 'w-full'
+          : 'fixed bottom-6 right-6 z-[9999] w-[calc(100vw-3rem)] max-w-[340px]'
+      )}
     >
       {verifications.map((session) => {
         const cardKey = session.sessionId || String(session.id);
         const busy = submittingMap[session.sessionId];
-        const isCollapsed = Boolean(collapsedMap[cardKey]);
+        // Newly received notifications start collapsed until explicitly expanded
+        const isCollapsed = !expandedMap[cardKey];
         const title =
           session.deviceName ||
           session.deviceModel ||
@@ -138,15 +161,15 @@ export function DeviceVerificationTray({
             aria-label="High priority verify device session"
             data-priority="high"
             className={cn(
-              'pointer-events-auto w-full rounded-xl border-2 border-amber-500/80 dark:border-amber-500/70 bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 shadow-2xl ring-4 ring-amber-500/15 transition-all',
+              'pointer-events-auto w-full rounded-xl border-2 border-amber-500/80 dark:border-amber-500/70 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md text-slate-900 dark:text-zinc-100 shadow-xl ring-4 ring-amber-500/15 transition-all duration-200 ease-out hover:scale-[1.02] hover:shadow-[0_24px_48px_-12px_rgba(0,0,0,0.35)]',
               isCollapsed ? 'p-3' : 'p-4 space-y-3'
             )}
           >
-            {/* Header (always visible, clickable toggle when collapsed) */}
+            {/* Header (always visible, starts collapsed on arrival) */}
             <div className="flex items-start justify-between gap-2.5">
               <button
                 type="button"
-                onClick={() => toggleCollapsed(cardKey)}
+                onClick={() => toggleExpanded(cardKey)}
                 className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
                 aria-expanded={!isCollapsed}
                 title={isCollapsed ? 'Expand device verification alert' : 'Collapse device verification alert'}
@@ -181,7 +204,7 @@ export function DeviceVerificationTray({
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={() => toggleCollapsed(cardKey)}
+                  onClick={() => toggleExpanded(cardKey)}
                   aria-label={isCollapsed ? 'Expand notification' : 'Collapse notification'}
                   aria-expanded={!isCollapsed}
                   title={isCollapsed ? 'Expand' : 'Collapse'}
@@ -197,7 +220,7 @@ export function DeviceVerificationTray({
                 <button
                   type="button"
                   disabled={Boolean(busy)}
-                  onClick={() => onDismiss(session.sessionId)}
+                  onClick={() => handleDismissCard(session.sessionId, cardKey)}
                   aria-label="Dismiss device verification"
                   title="Dismiss"
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-500 dark:hover:text-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-50"
@@ -293,14 +316,15 @@ export function DeviceVerificationTray({
                   </div>
                 </div>
 
-                {/* Persistent Action Buttons */}
+                {/* Persistent Action Buttons: Green / Red Borders with Transparent Background */}
                 <div className="grid grid-cols-2 gap-2 pt-0.5">
                   <Button
                     type="button"
+                    variant="outline"
                     size="sm"
                     disabled={Boolean(busy)}
-                    onClick={() => void handleAction(session.sessionId, 'accept')}
-                    className="h-9 gap-1.5 text-xs bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={() => void handleAction(session.sessionId, cardKey, 'accept')}
+                    className="h-9 gap-1.5 text-xs bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-800 dark:hover:text-emerald-300"
                   >
                     {busy === 'accept' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -312,11 +336,11 @@ export function DeviceVerificationTray({
 
                   <Button
                     type="button"
-                    variant="destructive"
+                    variant="outline"
                     size="sm"
                     disabled={Boolean(busy)}
-                    onClick={() => void handleAction(session.sessionId, 'revoke')}
-                    className="h-9 gap-1.5 text-xs"
+                    onClick={() => void handleAction(session.sessionId, cardKey, 'revoke')}
+                    className="h-9 gap-1.5 text-xs bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300"
                   >
                     {busy === 'revoke' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
