@@ -3552,7 +3552,49 @@ export default function App() {
     userProfileRef.current = userProfile;
   }, [userProfile]);
 
+  const [locationBlockedMessage, setLocationBlockedMessage] = React.useState<string | null>(null);
   const hasCheckedLocationOnLoadRef = React.useRef<boolean>(false);
+
+  const checkUserLocation = React.useCallback(async () => {
+    try {
+      const response = await api.get('/Country/GetLocation', {
+        headers: {
+          accept: '*/*',
+        },
+      });
+      const data = response?.data;
+      if (
+        data &&
+        (data.status === false ||
+          data.Status === false ||
+          data.isSuccess === false ||
+          data.IsSuccess === false)
+      ) {
+        const msg =
+          data.message ||
+          data.Message ||
+          'This App is not available in your location!';
+        setLocationBlockedMessage(msg);
+      } else {
+        setLocationBlockedMessage(null);
+      }
+    } catch (err: any) {
+      const errData = err?.response?.data;
+      const errStatusFalse =
+        errData &&
+        (errData.status === false ||
+          errData.Status === false ||
+          errData.isSuccess === false ||
+          errData.IsSuccess === false);
+      if (errStatusFalse || err?.response?.status === 403) {
+        const msg =
+          errData?.message ||
+          errData?.Message ||
+          'This App is not available in your location!';
+        setLocationBlockedMessage(msg);
+      }
+    }
+  }, []);
 
   // Auto-login removed as requested to ensure no requests run before explicit login success
   React.useEffect(() => {
@@ -3566,13 +3608,9 @@ export default function App() {
 
     if (!hasCheckedLocationOnLoadRef.current) {
       hasCheckedLocationOnLoadRef.current = true;
-      void api.get('/Country/GetLocation', {
-        headers: {
-          accept: '*/*',
-        },
-      }).catch(() => {});
+      void checkUserLocation();
     }
-  }, []);
+  }, [checkUserLocation]);
 
   const handleLoginSuccess = (userData: GetUserDto, token: string) => {
     localStorage.setItem('token', token);
@@ -8113,7 +8151,10 @@ export default function App() {
 
     const hsWrapper = homeSecurityConnection!;
     const hs = {
-      on: (event: string, callback: (data: any) => void) => hsWrapper.on(event, (data) => { callback(data); }),
+      on: (event: string, callback: (...args: any[]) => void) =>
+        hsWrapper.on(event, (...args: any[]) => {
+          callback(...args);
+        }),
       off: (event: string) => hsWrapper.off(event)
     };
 
@@ -8633,7 +8674,11 @@ export default function App() {
 
     const isCurrentOwner = () => {
       const roleVal = userProfileRef.current?.getUserDto?.role;
-      const roleName = userProfileRef.current?.getUserDto?.roleName?.toLowerCase();
+      const roleName = (
+        userProfileRef.current?.getUserDto?.roleName ??
+        localStorage.getItem('roleName') ??
+        ''
+      ).toLowerCase();
       return roleVal === Role.Owner || roleName === 'owner';
     };
 
@@ -8654,34 +8699,114 @@ export default function App() {
       return dto;
     };
 
-    hs.on("DeviceSessionCreated", (data: any) => {
-      if (!isCurrentOwner()) return;
-      upsertDeviceSession(data);
-    });
+    const notifiedVerificationKeys = new Set<string>();
 
-    hs.on("DeviceSessionUpdated", (data: any) => {
-      const raw = data?.data ?? data?.Data ?? data;
-      const dto = raw && typeof raw === 'object' ? normalizeDeviceSessionDto(raw) : null;
-      if (!dto) return;
-      const currentPersonId =
-        userProfileRef.current?.id ??
-        userProfileRef.current?.getUserDto?.personId ??
-        localStorage.getItem('personId');
-      if (isCurrentOwner() || (currentPersonId && String(dto.personId) === String(currentPersonId))) {
-        upsertDeviceSession(dto);
+    const queuePendingDeviceVerification = (dto: GetDeviceSessionDto) => {
+      if (dto.isRevoked || dto.isTrusted) return;
+      const alertKey = dto.sessionId || String(dto.id);
+      const isNewAlert = alertKey ? !notifiedVerificationKeys.has(alertKey) : false;
+      if (alertKey) {
+        notifiedVerificationKeys.add(alertKey);
+      }
+
+      setPendingDeviceVerifications(prev => {
+        const idx = prev.findIndex(
+          v => (v.sessionId && dto.sessionId && v.sessionId === dto.sessionId) || (dto.id > 0 && v.id === dto.id)
+        );
+        if (idx !== -1) {
+          return prev.map((v, i) => (i === idx ? dto : v));
+        }
+        return [...prev, dto];
+      });
+
+      if (
+        isNewAlert &&
+        typeof window !== 'undefined' &&
+        'Notification' in window &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          const deviceLabel =
+            dto.deviceName ||
+            dto.deviceModel ||
+            `${dto.browserName || 'Browser'} on ${dto.operatingSystem || 'Device'}`;
+          new Notification('High Priority Security Alert: New Sign-In Detected', {
+            body: `Review and trust or revoke: ${deviceLabel}`,
+            tag: `verify-device-${alertKey}`,
+            requireInteraction: true,
+          });
+        } catch {
+          // Ignore Notification API restrictions in embedded frames
+        }
+      }
+    };
+
+    const clearPendingDeviceVerificationIfResolved = (dto: GetDeviceSessionDto) => {
+      if (!dto.isTrusted && !dto.isRevoked) return;
+      const alertKey = dto.sessionId || String(dto.id);
+      if (alertKey) {
+        notifiedVerificationKeys.delete(alertKey);
+      }
+      setPendingDeviceVerifications(prev =>
+        prev.filter(
+          v =>
+            !(
+              (v.sessionId && dto.sessionId && v.sessionId === dto.sessionId) ||
+              (dto.id > 0 && v.id === dto.id)
+            )
+        )
+      );
+    };
+
+    hs.on("DeviceSessionCreated", (...args: any[]) => {
+      if (!isCurrentOwner()) return;
+      const payload =
+        args.length >= 2 && (typeof args[0] === 'number' || typeof args[0] === 'string' || Array.isArray(args[0]))
+          ? args[1]
+          : args[0];
+      const dto = upsertDeviceSession(payload);
+      if (dto) {
+        queuePendingDeviceVerification(dto);
       }
     });
 
-    hs.on("DeviceSessionAccepted", (data: any) => {
-      const raw = data?.data ?? data?.Data ?? data;
+    hs.on("DeviceSessionUpdated", (...args: any[]) => {
+      const payload =
+        args.length >= 2 && (typeof args[0] === 'number' || typeof args[0] === 'string' || Array.isArray(args[0]))
+          ? args[1]
+          : args[0];
+      const raw = payload?.data ?? payload?.Data ?? payload;
       const dto = raw && typeof raw === 'object' ? normalizeDeviceSessionDto(raw) : null;
       if (!dto) return;
+      const { personId: jwtPersonId } = getCurrentJwtSessionIdentifiers();
       const currentPersonId =
         userProfileRef.current?.id ??
         userProfileRef.current?.getUserDto?.personId ??
+        jwtPersonId ??
         localStorage.getItem('personId');
       if (isCurrentOwner() || (currentPersonId && String(dto.personId) === String(currentPersonId))) {
         upsertDeviceSession(dto);
+        clearPendingDeviceVerificationIfResolved(dto);
+      }
+    });
+
+    hs.on("DeviceSessionAccepted", (...args: any[]) => {
+      const payload =
+        args.length >= 2 && (typeof args[0] === 'number' || typeof args[0] === 'string' || Array.isArray(args[0]))
+          ? args[1]
+          : args[0];
+      const raw = payload?.data ?? payload?.Data ?? payload;
+      const dto = raw && typeof raw === 'object' ? normalizeDeviceSessionDto(raw) : null;
+      if (!dto) return;
+      const { personId: jwtPersonId } = getCurrentJwtSessionIdentifiers();
+      const currentPersonId =
+        userProfileRef.current?.id ??
+        userProfileRef.current?.getUserDto?.personId ??
+        jwtPersonId ??
+        localStorage.getItem('personId');
+      if (isCurrentOwner() || (currentPersonId && String(dto.personId) === String(currentPersonId))) {
+        upsertDeviceSession(dto);
+        clearPendingDeviceVerificationIfResolved(dto);
       }
     });
 
@@ -8699,12 +8824,17 @@ export default function App() {
       const dto = normalizeDeviceSessionDto(raw);
       if (!dto.sessionId && !dto.id) return;
 
+      const owner = isCurrentOwner();
+      const { personId: jwtPersonId } = getCurrentJwtSessionIdentifiers();
       const currentPersonId =
         userProfileRef.current?.id ??
         userProfileRef.current?.getUserDto?.personId ??
+        jwtPersonId ??
         localStorage.getItem('personId');
       const resolvedTargetPerson = targetPersonId ?? (dto.personId > 0 ? dto.personId : null);
+
       if (
+        !owner &&
         resolvedTargetPerson !== null &&
         resolvedTargetPerson !== undefined &&
         currentPersonId !== null &&
@@ -8714,15 +8844,8 @@ export default function App() {
         return;
       }
 
-      setPendingDeviceVerifications(prev => {
-        const idx = prev.findIndex(
-          v => (v.sessionId && dto.sessionId && v.sessionId === dto.sessionId) || (dto.id > 0 && v.id === dto.id)
-        );
-        if (idx !== -1) {
-          return prev.map((v, i) => (i === idx ? dto : v));
-        }
-        return [...prev, dto];
-      });
+      upsertDeviceSession(dto);
+      queuePendingDeviceVerification(dto);
     });
 
     hs.on("RevokeDeviceSession", (data: any) => {
@@ -18367,6 +18490,30 @@ export default function App() {
     };
   }, [isMicOverlayActive, activeCall, isCallMuted, devices, lights, doors, allUsers, chats]);
 
+  if (locationBlockedMessage) {
+    return (
+      <div className="min-h-screen w-full bg-background text-foreground flex items-center justify-center p-6">
+        <Toaster position="bottom-right" theme={theme} duration={4000} />
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-zinc-800 bg-card p-8 text-center shadow-lg space-y-5">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-red-500/10 text-red-600 dark:text-red-400">
+            <Globe className="h-7 w-7" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
+              Location Restricted
+            </h1>
+            <p className="text-sm font-medium text-slate-700 dark:text-zinc-300">
+              {locationBlockedMessage}
+            </p>
+            <p className="text-xs text-slate-500 dark:text-zinc-400">
+              Access to this application is unavailable from your current region.
+            </p>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!isLoggedIn) {
     return (
       <>
@@ -18385,6 +18532,14 @@ export default function App() {
       <div className="flex h-screen w-full items-center justify-center bg-background text-slate-500 dark:text-zinc-400 flex-col gap-4">
         <Loader2 className="w-8 h-8 animate-spin text-primary" />
         <p className="text-sm font-medium tracking-tight">Initializing Home Security Profile...</p>
+        <DeviceVerificationTray
+          verifications={pendingDeviceVerifications}
+          onAccept={handleAcceptDeviceSession}
+          onRevoke={handleRevokeDeviceSession}
+          onDismiss={dismissPendingVerification}
+          allUsers={allUsers}
+          personIdNames={appNamesDetailList?.personIdNames || []}
+        />
       </div>
     );
   }
@@ -18397,6 +18552,8 @@ export default function App() {
         onAccept={handleAcceptDeviceSession}
         onRevoke={handleRevokeDeviceSession}
         onDismiss={dismissPendingVerification}
+        allUsers={allUsers}
+        personIdNames={appNamesDetailList?.personIdNames || []}
       />
       
       {/* Backdrop overlay for mobile & tablet slide-over sidebar */}
