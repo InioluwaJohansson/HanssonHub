@@ -342,3 +342,26 @@
 .animate-subtle-shake {
   animation: subtle-shake 0.45s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
+
+@keyframes icon-state-bounce {
+  0% {
+    transform: translateY(0) scale(1);
+  }
+  25% {
+    transform: translateY(-4px) scale(1.22);
+  }
+  50% {
+    transform: translateY(0.5px) scale(0.92);
+  }
+  72% {
+    transform: translateY(-2px) scale(1.08);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-icon-bounce {
+  animation: icon-state-bounce 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  will-change: transform;
+}

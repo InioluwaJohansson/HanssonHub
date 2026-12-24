@@ -31,6 +31,7 @@ import {
 } from './ui/select';
 import { AuthImg } from './AuthMedia';
 import { getFullImageUrl } from '../utils/fileAccess';
+import { formatUtcDateTime, parseUtcTimestamp } from '../utils/utcTime';
 import { GenericNames, GetDeviceSessionDto, GetPersonDto, Role } from '../types';
 
 function getRoleRank(role?: Role | number | null, roleName?: string | null): number {
@@ -116,15 +117,8 @@ function SessionUserAvatar({
 
 function formatSessionTimestamp(value?: string | null): string {
   if (!value) return 'Unknown';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'Unknown';
-  return date.toLocaleString(undefined, {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const formatted = formatUtcDateTime(value);
+  return formatted ? `${formatted} UTC` : 'Unknown';
 }
 
 function computeInitials(name: string): string {
@@ -291,8 +285,8 @@ export function DeviceSessionsPanel({
       const bRevoked = b.isRevoked ? 1 : 0;
       if (aRevoked !== bRevoked) return aRevoked - bRevoked;
 
-      const aTime = new Date(a.lastSeen || a.createdAt || 0).getTime();
-      const bTime = new Date(b.lastSeen || b.createdAt || 0).getTime();
+      const aTime = parseUtcTimestamp(a.lastSeen || a.createdAt || 0) || 0;
+      const bTime = parseUtcTimestamp(b.lastSeen || b.createdAt || 0) || 0;
       return bTime - aTime;
     });
   }, [sessions, resolvePersonInfo]);

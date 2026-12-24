@@ -112,7 +112,7 @@ import {
   DeviceSessionsResponseModel
 } from './types';
 import { INITIAL_CHATS, INITIAL_CHAT_MESSAGES } from './chatData';
-import { toast, Toaster } from 'sonner';
+import { toast as sonnerToast, Toaster } from 'sonner';
 import { GetUserDto } from './api/types';
 import { API_BASE_URL } from './config';
 import api, { apiFetch } from './api/client';
@@ -133,13 +133,22 @@ import {
 } from './utils/fileAccess';
 import { normalizeCountryDto } from './utils/countries';
 import {
+  formatUtcClock,
+  formatUtcDate,
+  formatUtcDateTime,
+  formatUtcRelativeTime,
+  parseUtcTimestamp,
+  parseUtcTimestampOrNow,
+  toUtcDate,
+} from './utils/utcTime';
+import {
   getCurrentJwtSessionIdentifiers,
   getDeviceSessionHeaders,
   normalizeDeviceSessionDto,
   refreshDeviceSessionHighEntropyInfo,
 } from './utils/deviceInfo';
 import { SettingsView } from './components/SettingsView';
-import { DeviceSessionsPanel } from './components/DeviceSessionsPanel';
+import { DeviceSessionsPanel, DeviceTypeIcon } from './components/DeviceSessionsPanel';
 import { DeviceVerificationTray } from './components/DeviceVerificationTray';
 import { WaterTank } from './components/WaterTank';
 import { Badge } from './components/ui/badge';
@@ -333,6 +342,86 @@ import {
   DropdownMenuSeparator,
 } from './components/ui/dropdown-menu';
 
+type TrayToastLevel = 'success' | 'error' | 'info' | 'warning';
+type TrayToastEvent = {
+  level: TrayToastLevel;
+  title: string;
+  description?: string;
+  timestampUtc: string;
+};
+
+let onTrayToastListener: ((event: TrayToastEvent) => void) | null = null;
+
+function emitTrayToast(level: TrayToastLevel, message: any, options?: any) {
+  if (!onTrayToastListener) return;
+  const title = typeof message === 'string' ? message.trim() : '';
+  const description = typeof options?.description === 'string' ? options.description.trim() : undefined;
+  if (!title && !description) return;
+  const lower = title.toLowerCase();
+  if (lower === 'successfully logged out' || lower === 'copied to clipboard') return;
+  onTrayToastListener({
+    level,
+    title: title || description || 'Notification',
+    description: title && description ? description : undefined,
+    timestampUtc: new Date().toISOString(),
+  });
+}
+
+const toast: typeof sonnerToast = Object.assign(
+  ((message: any, options?: any) => {
+    emitTrayToast('info', message, options);
+    return sonnerToast(message, options);
+  }) as typeof sonnerToast,
+  sonnerToast,
+  {
+    success: (message: any, options?: any) => {
+      emitTrayToast('success', message, options);
+      return sonnerToast.success(message, options);
+    },
+    error: (message: any, options?: any) => {
+      emitTrayToast('error', message, options);
+      return sonnerToast.error(message, options);
+    },
+    info: (message: any, options?: any) => {
+      emitTrayToast('info', message, options);
+      return sonnerToast.info(message, options);
+    },
+    warning: (message: any, options?: any) => {
+      emitTrayToast('warning', message, options);
+      return sonnerToast.warning(message, options);
+    },
+  }
+);
+
+function inferFacilityNotificationMeta(title: string, description?: string): {
+  category: string;
+  targetView?: string;
+} {
+  const text = `${title} ${description || ''}`.toLowerCase();
+  if (/\b(door|gate|locked|unlocked)\b/.test(text) && !/\bwindow\b/.test(text)) {
+    return { category: 'Door', targetView: 'facility-doors' };
+  }
+  if (/\bwindow\b/.test(text)) return { category: 'Window', targetView: 'facility-windows' };
+  if (/\b(light|bulb|brightness|dimmer)\b/.test(text)) return { category: 'Light', targetView: 'facility-lights' };
+  if (/\b(camera|recording|stream|clip)\b/.test(text)) return { category: 'Camera', targetView: 'facility-cameras' };
+  if (/\b(appliance|hvac|fridge|oven|washer|dryer)\b/.test(text)) return { category: 'Appliance', targetView: 'facility-appliances' };
+  if (/\b(utility|utilities|water|gas|power|electricity|irrigation|emergency|pump|pool|voltage)\b/.test(text)) {
+    return { category: 'Utility', targetView: 'facility-utilities' };
+  }
+  if (/\bexternal\b/.test(text)) return { category: 'External', targetView: 'facility-externals' };
+  if (/\b(action|automation|scene)\b/.test(text)) return { category: 'Action', targetView: 'facility-actions' };
+  if (/\b(hardware|nfid|fingerprint|rfid)\b/.test(text)) return { category: 'Hardware', targetView: 'facility-hardware' };
+  if (/\bsection\b/.test(text)) return { category: 'Section', targetView: 'facility-sections' };
+  if (/\broom\b/.test(text)) return { category: 'Room', targetView: 'facility-rooms' };
+  if (/\b(call|missed|rejected|answered|participant)\b/.test(text)) return { category: 'Call' };
+  if (/\b(device session|verify device|trusted|revoked)\b/.test(text)) return { category: 'Device', targetView: 'profile' };
+  if (/\b(country|countries)\b/.test(text)) return { category: 'Settings', targetView: 'settings' };
+  if (/\b(contact|category)\b/.test(text)) return { category: 'Contacts', targetView: 'contacts' };
+  if (/\b(user|person|password|profile)\b/.test(text)) return { category: 'Users', targetView: 'all-users' };
+  if (/\b(chat|message|group)\b/.test(text)) return { category: 'Chat' };
+  return { category: 'System' };
+}
+
 const iconMap: Record<string, any> = {
   Film,
   Sun,
@@ -409,8 +498,8 @@ const TokenCountdown = ({ expiryTime }: { expiryTime: string }) => {
 
   React.useEffect(() => {
     const calculateTime = () => {
-      const target = new Date(expiryTime).getTime();
-      const now = new Date().getTime();
+      const target = parseUtcTimestamp(expiryTime);
+      const now = Date.now();
       const distance = target - now;
       
       if (distance < 0) {
@@ -1201,37 +1290,43 @@ const handleDownloadFile = async (
 };
 
 export const formatRelativeTime = (dateInput: string | Date | number): string => {
-  if (!dateInput) return '';
-  const date = new Date(dateInput);
-  if (isNaN(date.getTime())) return String(dateInput);
+  return formatUtcRelativeTime(dateInput);
+};
 
-  const now = new Date();
-  const diffInSeconds = Math.floor((now.getTime() - date.getTime()) / 1000);
+const StateBounceIcon: React.FC<{
+  stateKey?: string | number | boolean;
+  shakeKey?: number;
+  className?: string;
+  children: React.ReactNode;
+}> = ({ stateKey, shakeKey = 0, className, children }) => {
+  const [bounceNonce, setBounceNonce] = React.useState(0);
+  const prevRef = React.useRef<{ stateKey: string | number | boolean | undefined; shakeKey: number }>({
+    stateKey,
+    shakeKey,
+  });
 
-  if (diffInSeconds < 5) {
-    return 'just now';
-  }
-  if (diffInSeconds < 60) {
-    return `${diffInSeconds}s ago`;
-  }
-  const diffInMinutes = Math.floor(diffInSeconds / 60);
-  if (diffInMinutes < 60) {
-    return `${diffInMinutes} ${diffInMinutes === 1 ? 'min' : 'mins'} ago`;
-  }
-  const diffInHours = Math.floor(diffInMinutes / 60);
-  if (diffInHours < 24) {
-    return `${diffInHours} ${diffInHours === 1 ? 'hr' : 'hrs'} ago`;
-  }
-  const diffInDays = Math.floor(diffInHours / 24);
-  if (diffInDays < 30) {
-    return `${diffInDays} ${diffInDays === 1 ? 'day' : 'days'} ago`;
-  }
-  const diffInMonths = Math.floor(diffInDays / 30);
-  if (diffInMonths < 12) {
-    return `${diffInMonths} ${diffInMonths === 1 ? 'month' : 'months'} ago`;
-  }
-  const diffInYears = Math.floor(diffInDays / 365);
-  return `${diffInYears} ${diffInYears === 1 ? 'year' : 'years'} ago`;
+  React.useEffect(() => {
+    const prev = prevRef.current;
+    const stateChanged = prev.stateKey !== stateKey;
+    const shakeChanged = shakeKey > 0 && prev.shakeKey !== shakeKey;
+    if (stateChanged || shakeChanged) {
+      setBounceNonce(n => n + 1);
+    }
+    prevRef.current = { stateKey, shakeKey };
+  }, [stateKey, shakeKey]);
+
+  return (
+    <span
+      key={bounceNonce}
+      className={cn(
+        "inline-flex items-center justify-center shrink-0 transition-colors duration-500 ease-in-out",
+        bounceNonce > 0 && "animate-icon-bounce",
+        className
+      )}
+    >
+      {children}
+    </span>
+  );
 };
 
 const ChatGridMediaItem: React.FC<{
@@ -1945,9 +2040,204 @@ const playAudio = (url: string) => {
   audio.play().catch(e => console.error("Audio playback failed", e));
 };
 
+let sharedUiAudioCtx: AudioContext | null = null;
+const getSharedAudioContext = (): AudioContext | null => {
+  try {
+    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedUiAudioCtx || sharedUiAudioCtx.state === 'closed') {
+      sharedUiAudioCtx = new AudioCtx();
+    }
+    if (sharedUiAudioCtx.state === 'suspended') {
+      sharedUiAudioCtx.resume().catch(() => {});
+    }
+    return sharedUiAudioCtx;
+  } catch {
+    return null;
+  }
+};
+
+const unlockCallAudio = () => {
+  const ctx = getSharedAudioContext();
+  if (ctx && ctx.state === 'suspended') {
+    ctx.resume().catch(() => {});
+  }
+};
+
+// Warm WhatsApp-inspired soft marimba chime for incoming calls (gentle, familiar, non-harsh)
+const startWhatsAppIncomingRingtone = (): (() => void) => {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const playChimeBurst = () => {
+    if (stopped) return;
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime + 0.02;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1900, now);
+    filter.connect(ctx.destination);
+
+    // Gentle ascending-and-settling marimba phrase reminiscent of WhatsApp's default chime
+    const notes: Array<{ freq: number; offset: number; dur: number; vol: number }> = [
+      { freq: 523.25, offset: 0.00, dur: 0.28, vol: 0.075 }, // C5
+      { freq: 659.25, offset: 0.14, dur: 0.28, vol: 0.085 }, // E5
+      { freq: 783.99, offset: 0.28, dur: 0.34, vol: 0.08 },  // G5
+      { freq: 659.25, offset: 0.50, dur: 0.26, vol: 0.065 }, // E5
+      { freq: 987.77, offset: 0.66, dur: 0.55, vol: 0.075 }, // B5
+      { freq: 880.00, offset: 0.90, dur: 0.45, vol: 0.055 }, // A5
+      { freq: 783.99, offset: 1.08, dur: 0.55, vol: 0.06 },  // G5
+    ];
+
+    notes.forEach(({ freq, offset, dur, vol }) => {
+      const t = now + offset;
+      const osc = ctx.createOscillator();
+      const harmonic = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const hGain = ctx.createGain();
+
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, t);
+
+      harmonic.type = 'triangle';
+      harmonic.frequency.setValueAtTime(freq * 2, t);
+
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(vol, t + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+
+      hGain.gain.setValueAtTime(0.0001, t);
+      hGain.gain.linearRampToValueAtTime(vol * 0.18, t + 0.01);
+      hGain.gain.exponentialRampToValueAtTime(0.0001, t + dur * 0.55);
+
+      osc.connect(gain);
+      harmonic.connect(hGain);
+      hGain.connect(gain);
+      gain.connect(filter);
+
+      osc.start(t);
+      harmonic.start(t);
+      osc.stop(t + dur + 0.03);
+      harmonic.stop(t + dur + 0.03);
+    });
+
+    timer = setTimeout(playChimeBurst, 3000);
+  };
+
+  playChimeBurst();
+
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  };
+};
+
+// Soft warm WhatsApp-style outgoing ringback tone (gentle low-passed dual sine with smooth fade)
+const startWhatsAppOutgoingRingback = (): (() => void) => {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const playRing = () => {
+    if (stopped) return;
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime + 0.02;
+    const duration = 1.05;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1100, now);
+
+    const masterGain = ctx.createGain();
+    masterGain.gain.setValueAtTime(0.0001, now);
+    masterGain.gain.linearRampToValueAtTime(0.045, now + 0.08);
+    masterGain.gain.setValueAtTime(0.045, now + duration - 0.12);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc2.type = 'sine';
+    osc1.frequency.setValueAtTime(400, now);
+    osc2.frequency.setValueAtTime(450, now);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(masterGain);
+    masterGain.connect(ctx.destination);
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + duration + 0.04);
+    osc2.stop(now + duration + 0.04);
+
+    timer = setTimeout(playRing, 3800);
+  };
+
+  playRing();
+
+  return () => {
+    stopped = true;
+    if (timer) clearTimeout(timer);
+  };
+};
+
+// Soft two-note ascending chime when a call connects
+const playWhatsAppCallConnectedSound = () => {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+  const now = ctx.currentTime + 0.01;
+  [
+    { freq: 523.25, offset: 0, dur: 0.16, vol: 0.05 },
+    { freq: 659.25, offset: 0.09, dur: 0.24, vol: 0.055 },
+  ].forEach(({ freq, offset, dur, vol }) => {
+    const t = now + offset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  });
+};
+
+// Soft descending hang-up tone like WhatsApp
+const playWhatsAppCallEndedSound = () => {
+  const ctx = getSharedAudioContext();
+  if (!ctx) return;
+  const now = ctx.currentTime + 0.01;
+  [
+    { freq: 523.25, offset: 0.00, dur: 0.14, vol: 0.045 },
+    { freq: 415.30, offset: 0.10, dur: 0.16, vol: 0.042 },
+    { freq: 329.63, offset: 0.21, dur: 0.24, vol: 0.04 },
+  ].forEach(({ freq, offset, dur, vol }) => {
+    const t = now + offset;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(freq, t);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.linearRampToValueAtTime(vol, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+  });
+};
+
 const playTripleKeystrokeSynth = () => {
   try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const playClick = (time: number) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -1981,7 +2271,8 @@ const playTripleKeystrokeSynth = () => {
 
 const playWhatsappRecordChirp = () => {
   try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
     
     const osc1 = ctx.createOscillator();
@@ -2016,7 +2307,8 @@ const playWhatsappRecordChirp = () => {
 
 const playImessageSentSynth = () => {
   try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
     
     const osc = ctx.createOscillator();
@@ -2065,7 +2357,8 @@ const playImessageSentSynth = () => {
 
 const playImessageReceivedSynth = () => {
   try {
-    const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
     const now = ctx.currentTime;
     
     const osc1 = ctx.createOscillator();
@@ -2175,38 +2468,170 @@ const RemoteVideoFeed = ({ stream }: { stream: MediaStream | null }) => {
   );
 };
 
-const RemoteAudioFeed = ({ stream }: { stream: MediaStream | null; key?: string | number }) => {
+const RemoteAudioFeed = ({
+  stream,
+  speakerEnabled = true,
+}: {
+  stream: MediaStream | null;
+  speakerEnabled?: boolean;
+  key?: string | number;
+}) => {
   const audioRef = React.useRef<HTMLAudioElement>(null);
+  const trackIdsKeyRef = React.useRef<string>('');
+  const speakerEnabledRef = React.useRef<boolean>(speakerEnabled);
+  const fallbackSourceRef = React.useRef<MediaStreamAudioSourceNode | null>(null);
+  const fallbackGainRef = React.useRef<GainNode | null>(null);
+
+  const disconnectFallback = React.useCallback(() => {
+    try {
+      fallbackSourceRef.current?.disconnect();
+      fallbackGainRef.current?.disconnect();
+    } catch {}
+    fallbackSourceRef.current = null;
+    fallbackGainRef.current = null;
+  }, []);
+
+  React.useEffect(() => {
+    speakerEnabledRef.current = speakerEnabled;
+    const el = audioRef.current;
+    if (!el) return;
+    el.muted = !speakerEnabled;
+    el.volume = speakerEnabled ? 1.0 : 0.0;
+    if (fallbackGainRef.current) {
+      fallbackGainRef.current.gain.value = speakerEnabled ? 1.0 : 0.0;
+    }
+    if (speakerEnabled && el.srcObject && el.paused) {
+      el.play().catch(() => {});
+    }
+  }, [speakerEnabled]);
+
   React.useEffect(() => {
     const el = audioRef.current;
-    if (el && stream) {
-      el.srcObject = stream;
-      el.volume = 1.0;
+    if (!el || !stream) {
+      disconnectFallback();
+      trackIdsKeyRef.current = '';
+      if (el) el.srcObject = null;
+      return;
+    }
+
+    const audioTracks = stream.getAudioTracks().filter(t => t.readyState !== 'ended');
+    if (audioTracks.length === 0) {
+      disconnectFallback();
+      return;
+    }
+
+    audioTracks.forEach(t => {
+      if (!t.enabled) t.enabled = true;
+    });
+
+    const nextTrackKey = audioTracks.map(t => t.id).sort().join(',');
+    const audioOnlyStream = new MediaStream(audioTracks);
+
+    const engageWebAudioFallback = () => {
+      if (fallbackSourceRef.current) return;
+      const ctx = getSharedAudioContext();
+      if (!ctx) return;
+      try {
+        const src = ctx.createMediaStreamSource(audioOnlyStream);
+        const gain = ctx.createGain();
+        gain.gain.value = speakerEnabledRef.current ? 1.0 : 0.0;
+        src.connect(gain);
+        gain.connect(ctx.destination);
+        fallbackSourceRef.current = src;
+        fallbackGainRef.current = gain;
+      } catch (err) {
+        console.warn("[WebRTC] RemoteAudioFeed WebAudio fallback error:", err);
+      }
+    };
+
+    const tryPlay = () => {
+      if (!el) return;
+      el.muted = !speakerEnabledRef.current;
+      el.volume = speakerEnabledRef.current ? 1.0 : 0.0;
       const promise = el.play();
       if (promise !== undefined) {
-        promise.catch(err => {
-          console.warn("[WebRTC Log] RemoteAudioFeed autoplay warning:", err);
-        });
+        promise
+          .then(() => {
+            disconnectFallback();
+          })
+          .catch(err => {
+            console.warn("[WebRTC] RemoteAudioFeed autoplay blocked, engaging fallback/gesture retry:", err);
+            engageWebAudioFallback();
+          });
       }
+    };
+
+    if (trackIdsKeyRef.current !== nextTrackKey || !el.srcObject) {
+      trackIdsKeyRef.current = nextTrackKey;
+      el.srcObject = audioOnlyStream;
     }
-  }, [stream]);
+
+    tryPlay();
+
+    const handleGestureUnlock = () => {
+      unlockCallAudio();
+      if (el.paused) {
+        tryPlay();
+      }
+    };
+
+    const onLoadedOrCanPlay = () => {
+      if (el.paused) tryPlay();
+    };
+
+    el.addEventListener('loadedmetadata', onLoadedOrCanPlay);
+    el.addEventListener('canplay', onLoadedOrCanPlay);
+    audioTracks.forEach(t => t.addEventListener('unmute', onLoadedOrCanPlay));
+    window.addEventListener('pointerdown', handleGestureUnlock);
+    window.addEventListener('keydown', handleGestureUnlock);
+
+    return () => {
+      el.removeEventListener('loadedmetadata', onLoadedOrCanPlay);
+      el.removeEventListener('canplay', onLoadedOrCanPlay);
+      audioTracks.forEach(t => t.removeEventListener('unmute', onLoadedOrCanPlay));
+      window.removeEventListener('pointerdown', handleGestureUnlock);
+      window.removeEventListener('keydown', handleGestureUnlock);
+      disconnectFallback();
+    };
+  }, [stream, disconnectFallback]);
 
   if (!stream) return null;
 
-  return <audio ref={audioRef} autoPlay playsInline controls={false} />;
+  return (
+    <audio
+      ref={audioRef}
+      autoPlay
+      playsInline
+      controls={false}
+      muted={!speakerEnabled}
+    />
+  );
 };
 
-const GlobalRemoteAudioFeeds = ({ remoteStreams }: { remoteStreams: Record<number, MediaStream> }) => {
+const GlobalRemoteAudioFeeds = ({
+  remoteStreams,
+  speakerEnabled = true,
+}: {
+  remoteStreams: Record<number, MediaStream>;
+  speakerEnabled?: boolean;
+}) => {
   return (
-    <div style={{ display: 'none' }}>
+    <div
+      aria-hidden="true"
+      className="fixed w-0 h-0 overflow-hidden opacity-0 pointer-events-none"
+    >
       {Object.entries(remoteStreams).map(([personId, stream]) => (
-        <RemoteAudioFeed key={personId} stream={stream} />
+        <RemoteAudioFeed
+          key={personId}
+          stream={stream}
+          speakerEnabled={speakerEnabled}
+        />
       ))}
     </div>
   );
 };
 
-const LocalCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
+const LocalCallSoundwave = ({ isMuted, stream }: { isMuted: boolean; stream?: MediaStream | null }) => {
   const [volumes, setVolumes] = React.useState<number[]>([4, 4, 4, 4, 4, 4, 4, 4, 4]);
 
   React.useEffect(() => {
@@ -2215,63 +2640,51 @@ const LocalCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
       return;
     }
 
-    let audioContext: AudioContext | null = null;
     let analyser: AnalyserNode | null = null;
     let source: MediaStreamAudioSourceNode | null = null;
-    let stream: MediaStream | null = null;
     let animationFrameId: number;
 
-    const startAnalysis = async () => {
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-            sampleRate: 48000
+    const startAnalysis = () => {
+      const activeAudioTracks = stream?.getAudioTracks().filter(t => t.readyState === 'live') || [];
+      if (activeAudioTracks.length > 0) {
+        try {
+          const ctx = getSharedAudioContext();
+          if (ctx) {
+            analyser = ctx.createAnalyser();
+            analyser.fftSize = 32;
+            source = ctx.createMediaStreamSource(new MediaStream(activeAudioTracks));
+            source.connect(analyser);
+
+            const dataArray = new Uint8Array(analyser.frequencyBinCount);
+            const update = () => {
+              if (!analyser) return;
+              analyser.getByteFrequencyData(dataArray);
+              const newVolumes = Array.from({ length: 9 }).map((_, i) => {
+                const dataIndex = Math.floor((i / 8) * (dataArray.length - 1));
+                const val = dataArray[dataIndex] || 0;
+                return 4 + (val / 255) * 14;
+              });
+              setVolumes(newVolumes);
+              animationFrameId = requestAnimationFrame(update);
+            };
+            update();
+            return;
           }
-        });
-        audioContext = new (window.AudioContext || (window as any).webkitAudioContext)();
-        analyser = audioContext.createAnalyser();
-        analyser.fftSize = 32; // small fft size to analyze 16 frequency bins
-        source = audioContext.createMediaStreamSource(stream);
-        source.connect(analyser);
-
-        const dataArray = new Uint8Array(analyser.frequencyBinCount);
-
-        const update = () => {
-          if (!analyser) return;
-          analyser.getByteFrequencyData(dataArray);
-
-          // Map frequency bins to 9 bars
-          const newVolumes = Array.from({ length: 9 }).map((_, i) => {
-            const dataIndex = Math.floor((i / 8) * (dataArray.length - 1));
-            const val = dataArray[dataIndex] || 0;
-            // Scale to a nice display height (minimum 4px, max 18px)
-            const height = 4 + (val / 255) * 14;
-            return height;
-          });
-
-          setVolumes(newVolumes);
-          animationFrameId = requestAnimationFrame(update);
-        };
-
-        update();
-      } catch (err) {
-        console.warn("Could not get microphone stream for call soundwave", err);
-        // Fall back to elegant procedural simulation if blocked or denied
-        const simulate = () => {
-          const time = Date.now() * 0.005;
-          const newVolumes = Array.from({ length: 9 }).map((_, i) => {
-            const wave = Math.sin(time + i * 0.5) * Math.cos(time * 0.7 + i * 0.3);
-            return 4 + Math.max(0, wave) * 12;
-          });
-          setVolumes(newVolumes);
-          animationFrameId = requestAnimationFrame(simulate);
-        };
-        simulate();
+        } catch (err) {
+          console.warn("Could not analyze existing local call stream", err);
+        }
       }
+
+      const simulate = () => {
+        const time = Date.now() * 0.005;
+        const newVolumes = Array.from({ length: 9 }).map((_, i) => {
+          const wave = Math.sin(time + i * 0.5) * Math.cos(time * 0.7 + i * 0.3);
+          return 4 + Math.max(0, wave) * 10;
+        });
+        setVolumes(newVolumes);
+        animationFrameId = requestAnimationFrame(simulate);
+      };
+      simulate();
     };
 
     startAnalysis();
@@ -2281,16 +2694,13 @@ const LocalCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
         cancelAnimationFrame(animationFrameId);
       }
       if (source) {
-        source.disconnect();
+        try { source.disconnect(); } catch {}
       }
-      if (audioContext && audioContext.state !== 'closed') {
-        audioContext.close().catch(() => {});
-      }
-      if (stream) {
-        stream.getTracks().forEach(track => track.stop());
+      if (analyser) {
+        try { analyser.disconnect(); } catch {}
       }
     };
-  }, [isMuted]);
+  }, [isMuted, stream]);
 
   if (isMuted) {
     return (
@@ -2316,7 +2726,7 @@ const LocalCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
   );
 };
 
-const RemoteCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
+const RemoteCallSoundwave = ({ isMuted, stream }: { isMuted: boolean; stream?: MediaStream | null }) => {
   const [volumes, setVolumes] = React.useState<number[]>([4, 4, 4, 4, 4, 4, 4, 4, 4]);
 
   React.useEffect(() => {
@@ -2326,21 +2736,53 @@ const RemoteCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
     }
 
     let animationFrameId: number;
+    let analyser: AnalyserNode | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+
+    const audioTracks = stream?.getAudioTracks().filter(t => t.readyState === 'live') || [];
+    if (audioTracks.length > 0) {
+      try {
+        const ctx = getSharedAudioContext();
+        if (ctx) {
+          analyser = ctx.createAnalyser();
+          analyser.fftSize = 32;
+          source = ctx.createMediaStreamSource(new MediaStream(audioTracks));
+          source.connect(analyser);
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+          const updateFromStream = () => {
+            if (!analyser) return;
+            analyser.getByteFrequencyData(dataArray);
+            const newVolumes = Array.from({ length: 9 }).map((_, i) => {
+              const dataIndex = Math.floor((i / 8) * (dataArray.length - 1));
+              const val = dataArray[dataIndex] || 0;
+              return 4 + (val / 255) * 18;
+            });
+            setVolumes(newVolumes);
+            animationFrameId = requestAnimationFrame(updateFromStream);
+          };
+          updateFromStream();
+
+          return () => {
+            if (animationFrameId) cancelAnimationFrame(animationFrameId);
+            if (source) try { source.disconnect(); } catch {}
+            if (analyser) try { analyser.disconnect(); } catch {}
+          };
+        }
+      } catch {
+        // Fall through to subtle idle animation
+      }
+    }
 
     const update = () => {
       const time = Date.now() * 0.008;
-      // Procedurally generate active speech envelope with pauses
       const voiceEnvelope = Math.max(0, Math.sin(time * 0.2) * 0.8 + Math.cos(time * 0.07) * 0.4);
-      
       const newVolumes = Array.from({ length: 9 }).map((_, i) => {
         const fastWave = Math.sin(time + i * 0.8) * Math.sin(time * 2.3 + i * 0.4);
         const noise = Math.sin(time * 4.1 - i * 1.2) * 0.3;
         const rawVal = Math.max(0.1, (fastWave + noise + 1) / 2);
-        const val = rawVal * voiceEnvelope;
-        const height = 4 + val * 14;
-        return height;
+        return 4 + rawVal * voiceEnvelope * 14;
       });
-
       setVolumes(newVolumes);
       animationFrameId = requestAnimationFrame(update);
     };
@@ -2352,7 +2794,7 @@ const RemoteCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
         cancelAnimationFrame(animationFrameId);
       }
     };
-  }, [isMuted]);
+  }, [isMuted, stream]);
 
   if (isMuted) {
     return (
@@ -2364,7 +2806,7 @@ const RemoteCallSoundwave = ({ isMuted }: { isMuted: boolean }) => {
 
   return (
     <div className="flex flex-col items-center gap-1.5 pt-0.5 w-full">
-      <span className="text-[10px] text-emerald-400 font-bold tracking-wider uppercase animate-pulse font-medium">Active</span>
+      <span className="text-[10px] text-emerald-400 font-bold tracking-wider uppercase animate-pulse">Active</span>
       <div className="flex items-end justify-center gap-0.5 h-5 w-full">
         {volumes.map((h, i) => (
           <div 
@@ -2412,21 +2854,7 @@ function mapToCallDto(raw: any): CallDto {
 }
 
 function parseTimestamp(dateInput: string | Date | number | undefined | null): number {
-  if (!dateInput) return Date.now();
-  if (typeof dateInput === 'number') return dateInput;
-  if (dateInput instanceof Date) return dateInput.getTime();
-  
-  let str = String(dateInput).trim();
-  if (!str) return Date.now();
-  
-  if (str.includes('T') && !str.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(str)) {
-    str += 'Z';
-  } else if (!str.includes('T') && str.includes(' ') && !str.endsWith('Z')) {
-    str = str.replace(' ', 'T') + 'Z';
-  }
-  
-  const parsed = new Date(str).getTime();
-  return isNaN(parsed) ? Date.now() : parsed;
+  return parseUtcTimestampOrNow(dateInput);
 }
 
 function formatCallDuration(startedAt: string | Date | undefined | null, endedAt: string | Date | undefined | null, answeredAt?: string | Date | undefined | null): string {
@@ -3659,10 +4087,16 @@ export default function App() {
       deviceSessionsRetrievedRef.current = false;
       setHasLoadedDeviceSessions(false);
       setPendingDeviceVerifications([]);
+      setIsNotificationTrayOpen(false);
+      setLastTrayNotification(null);
+      setHasUnreadTrayNotification(false);
+      preloadedChatMessageIdsRef.current.clear();
       setProfileSectionTab('account');
       setChats([]);
       setChatMessages([]);
       setActiveChatId(null);
+      setCallLogs([]);
+      setHasLoadedCallLogs(false);
       toast.error("Session expired. Please log in again.");
     };
 
@@ -3784,10 +4218,16 @@ export default function App() {
     deviceSessionsRetrievedRef.current = false;
     setHasLoadedDeviceSessions(false);
     setPendingDeviceVerifications([]);
+    setIsNotificationTrayOpen(false);
+    setLastTrayNotification(null);
+    setHasUnreadTrayNotification(false);
+    preloadedChatMessageIdsRef.current.clear();
     setProfileSectionTab('account');
     setChats([]);
     setChatMessages([]);
     setActiveChatId(null);
+    setCallLogs([]);
+    setHasLoadedCallLogs(false);
     setAuthFailedAttempts(0);
     authFailedAttemptsRef.current = 0;
     toast.success("Successfully logged out");
@@ -5714,7 +6154,7 @@ export default function App() {
   React.useEffect(() => {
     isIncomingCallRef.current = isIncomingCall;
   }, [isIncomingCall]);
-  const [isCallSpeakerEnabled, setIsCallSpeakerEnabled] = React.useState(false);
+  const [isCallSpeakerEnabled, setIsCallSpeakerEnabled] = React.useState(true);
   const [callLogs, setCallLogs] = React.useState<CallLogDto[]>([]);
   const [isCallLogsOpen, setIsCallLogsOpen] = React.useState(false);
   const [isCallLogsLoading, setIsCallLogsLoading] = React.useState(false);
@@ -5844,12 +6284,12 @@ export default function App() {
 
     result.sort((a, b) => {
       if (callLogSort === 'oldest') {
-        return new Date(a.startedAt).getTime() - new Date(b.startedAt).getTime();
+        return parseUtcTimestampOrNow(a.startedAt) - parseUtcTimestampOrNow(b.startedAt);
       }
       if (callLogSort === 'duration') {
         const getSec = (log: CallLogDto) => {
           if (!log.startedAt || !log.endedAt) return 0;
-          return (new Date(log.endedAt).getTime() - new Date(log.startedAt).getTime()) / 1000;
+          return (parseUtcTimestampOrNow(log.endedAt) - parseUtcTimestampOrNow(log.startedAt)) / 1000;
         };
         return getSec(b) - getSec(a);
       }
@@ -5857,15 +6297,15 @@ export default function App() {
         if (a.type !== b.type) {
           return (b.type === CallType.Video ? 1 : 0) - (a.type === CallType.Video ? 1 : 0);
         }
-        return new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime();
+        return parseUtcTimestampOrNow(b.startedAt) - parseUtcTimestampOrNow(a.startedAt);
       }
       if (callLogSort === 'type_voice') {
         if (a.type !== b.type) {
           return (b.type === CallType.Audio ? 1 : 0) - (a.type === CallType.Audio ? 1 : 0);
         }
-        return new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime();
+        return parseUtcTimestampOrNow(b.startedAt) - parseUtcTimestampOrNow(a.startedAt);
       }
-      return new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime();
+      return parseUtcTimestampOrNow(b.startedAt) - parseUtcTimestampOrNow(a.startedAt);
     });
 
     return result;
@@ -5912,6 +6352,53 @@ export default function App() {
     const secs = Math.max(0, Math.floor((endMs - startMs) / 1000));
     setCallDurationSeconds(secs);
   }, [activeCall, activeCall?.status, activeCall?.startedAt, activeCall?.answeredAt, activeCall?.endedAt, liveTimestamp]);
+
+  // Familiar WhatsApp-style call ringtone / ringback / connect / end sound lifecycle
+  const prevCallSoundStateRef = React.useRef<{ id: number | null; status: CallStatus | null }>({
+    id: null,
+    status: null,
+  });
+
+  React.useEffect(() => {
+    const prev = prevCallSoundStateRef.current;
+    const currId = activeCall?.id ?? null;
+    const currStatus = activeCall?.status ?? null;
+    const isEndedNow =
+      !activeCall ||
+      !!activeCall.endedAt ||
+      currStatus === CallStatus.Ended ||
+      currStatus === CallStatus.Rejected ||
+      currStatus === CallStatus.Missed ||
+      currStatus === CallStatus.TimedOut;
+
+    if (prev.id && prev.status !== null && isEndedNow) {
+      playWhatsAppCallEndedSound();
+    } else if (
+      activeCall &&
+      currId === prev.id &&
+      prev.status === CallStatus.Ringing &&
+      currStatus === CallStatus.Connected
+    ) {
+      playWhatsAppCallConnectedSound();
+    }
+
+    prevCallSoundStateRef.current = {
+      id: isEndedNow ? null : currId,
+      status: isEndedNow ? null : currStatus,
+    };
+
+    if (!activeCall || isEndedNow || currStatus !== CallStatus.Ringing) {
+      return;
+    }
+
+    const stopTone = isIncomingCall
+      ? startWhatsAppIncomingRingtone()
+      : startWhatsAppOutgoingRingback();
+
+    return () => {
+      stopTone();
+    };
+  }, [activeCall?.id, activeCall?.status, activeCall?.endedAt, isIncomingCall]);
 
   const formatCallTimer = React.useCallback((totalSeconds: number) => {
     if (isNaN(totalSeconds) || totalSeconds < 0) totalSeconds = 0;
@@ -6282,6 +6769,9 @@ export default function App() {
         kind: event.track.kind,
         trackId: event.track.id
       });
+      if (event.track.kind === "audio") {
+        event.track.enabled = true;
+      }
       const existingStream = remoteStreamsRef.current[targetPersonId];
       const mergedStream = new MediaStream();
 
@@ -6294,6 +6784,7 @@ export default function App() {
       }
       if (event.streams && event.streams[0]) {
         event.streams[0].getTracks().forEach(t => {
+          if (t.kind === "audio") t.enabled = true;
           if (!mergedStream.getTrackById(t.id)) {
             mergedStream.addTrack(t);
           }
@@ -6309,7 +6800,7 @@ export default function App() {
         [targetPersonId]: new MediaStream(mergedStream.getTracks())
       }));
 
-      const refreshRemoteStream = () => {
+      const handleTrackEnded = () => {
         const cur = remoteStreamsRef.current[targetPersonId];
         if (!cur) return;
         setRemoteStreams(prev => ({
@@ -6317,9 +6808,11 @@ export default function App() {
           [targetPersonId]: new MediaStream(cur.getTracks().filter(t => t.readyState === "live"))
         }));
       };
-      event.track.onunmute = refreshRemoteStream;
-      event.track.onmute = refreshRemoteStream;
-      event.track.onended = refreshRemoteStream;
+      event.track.onended = handleTrackEnded;
+      if (event.track.kind === "video") {
+        event.track.onunmute = handleTrackEnded;
+        event.track.onmute = handleTrackEnded;
+      }
     };
 
     peerConnectionsRef.current[targetPersonId] = pc;
@@ -6689,12 +7182,35 @@ export default function App() {
       isCallScreenSharingRef.current = false;
       setIsCallScreenSharing(false);
       void ensureSignalRChatReady(callDto.chatId);
+      const incomingChat = chatsRef.current.find(c => c.id === callDto.chatId);
+      pushCallTrayNotification({
+        callId: callDto.id,
+        chatId: callDto.chatId,
+        chatName: incomingChat ? getChatDisplayName(incomingChat) : `Call #${callDto.id}`,
+        callType: callDto.type,
+        statusLabel: `Incoming ${isVideoCall ? 'Video' : 'Voice'} Call`,
+        description: `${incomingChat ? getChatDisplayName(incomingChat) : 'Someone'} is calling you.`,
+        level: 'info',
+        timestampUtc: callDto.startedAt || new Date().toISOString(),
+      });
       toast.info(`Incoming ${isVideoCall ? 'video' : 'voice'} call...`);
     } else if (eventName === "CallAccepted") {
       activeCallRef.current = callDto;
       setActiveCall(callDto);
       isIncomingCallRef.current = false;
       setIsIncomingCall(false);
+      {
+        const callChat = chatsRef.current.find(c => c.id === callDto.chatId);
+        pushCallTrayNotification({
+          callId: callDto.id,
+          chatId: callDto.chatId,
+          chatName: callChat ? getChatDisplayName(callChat) : `Call #${callDto.id}`,
+          callType: callDto.type,
+          statusLabel: 'Call Answered',
+          level: 'success',
+          timestampUtc: callDto.answeredAt || new Date().toISOString(),
+        });
+      }
       toast.success("Call answered");
       if (callDto && callDto.id && callDto.callerPersonId === currentUserId) {
         void startWebRTCCaller(callDto.id, callDto.chatId, callDto.type);
@@ -6721,6 +7237,18 @@ export default function App() {
       cleanupAllPeerConnections();
       activeCallRef.current = null;
       setActiveCall(null);
+      {
+        const callChat = chatsRef.current.find(c => c.id === callDto.chatId);
+        pushCallTrayNotification({
+          callId: callDto.id,
+          chatId: callDto.chatId,
+          chatName: callChat ? getChatDisplayName(callChat) : `Call #${callDto.id}`,
+          callType: callDto.type,
+          statusLabel: 'Call Rejected',
+          level: 'warning',
+          timestampUtc: callDto.endedAt || new Date().toISOString(),
+        });
+      }
       toast.info("Call rejected");
     } else if (eventName === "ParticipantLeft") {
       const leftPersonId = Number(payload?.personId || payload?.PersonId || (isLegacy ? legacyData?.personId : 0));
@@ -6786,6 +7314,18 @@ export default function App() {
       cleanupAllPeerConnections();
       activeCallRef.current = null;
       setActiveCall(null);
+      {
+        const callChat = chatsRef.current.find(c => c.id === callDto.chatId);
+        pushCallTrayNotification({
+          callId: callDto.id,
+          chatId: callDto.chatId,
+          chatName: callChat ? getChatDisplayName(callChat) : `Call #${callDto.id}`,
+          callType: callDto.type,
+          statusLabel: 'Call Ended',
+          level: 'info',
+          timestampUtc: callDto.endedAt || new Date().toISOString(),
+        });
+      }
       toast.info("Call ended");
     } else if (eventName === "CallTimedOut") {
       setIsCallModalOpen(false);
@@ -6798,6 +7338,19 @@ export default function App() {
       cleanupAllPeerConnections();
       activeCallRef.current = null;
       setActiveCall(null);
+      {
+        const callChat = chatsRef.current.find(c => c.id === callDto.chatId);
+        pushCallTrayNotification({
+          callId: callDto.id,
+          chatId: callDto.chatId,
+          chatName: callChat ? getChatDisplayName(callChat) : `Call #${callDto.id}`,
+          callType: callDto.type,
+          statusLabel: 'Missed Call',
+          description: `You missed a ${callDto.type === CallType.Video ? 'video' : 'voice'} call.`,
+          level: 'error',
+          timestampUtc: callDto.endedAt || new Date().toISOString(),
+        });
+      }
       toast.info("Call timed out / missed");
     }
 
@@ -7020,6 +7573,105 @@ export default function App() {
     isChatModalOpenRef.current = isChatModalOpen;
   }, [isChatModalOpen]);
   const [chatPopups, setChatPopups] = React.useState<MessageDto[]>([]);
+  const [isNotificationTrayOpen, setIsNotificationTrayOpen] = React.useState(false);
+  const [lastTrayNotification, setLastTrayNotification] = React.useState<
+    | { kind: 'message'; receivedAtMs: number; message: MessageDto }
+    | { kind: 'device'; receivedAtMs: number; session: GetDeviceSessionDto }
+    | {
+        kind: 'call';
+        receivedAtMs: number;
+        timestampUtc: string;
+        callId?: number;
+        chatId?: number;
+        chatName: string;
+        callType: CallType;
+        statusLabel: string;
+        description?: string;
+        level: TrayToastLevel;
+      }
+    | {
+        kind: 'facility';
+        receivedAtMs: number;
+        timestampUtc: string;
+        category: string;
+        title: string;
+        description?: string;
+        level: TrayToastLevel;
+        targetView?: string;
+      }
+    | null
+  >(null);
+  const [hasUnreadTrayNotification, setHasUnreadTrayNotification] = React.useState(false);
+  const [trayDeviceActionBusy, setTrayDeviceActionBusy] = React.useState<'accept' | 'revoke' | null>(null);
+  const lastRichTrayAtRef = React.useRef<number>(0);
+
+  const pushCallTrayNotification = React.useCallback((payload: {
+    callId?: number;
+    chatId?: number;
+    chatName: string;
+    callType: CallType;
+    statusLabel: string;
+    description?: string;
+    level: TrayToastLevel;
+    timestampUtc?: string;
+  }) => {
+    lastRichTrayAtRef.current = Date.now();
+    setLastTrayNotification({
+      kind: 'call',
+      receivedAtMs: Date.now(),
+      timestampUtc: payload.timestampUtc || new Date().toISOString(),
+      callId: payload.callId,
+      chatId: payload.chatId,
+      chatName: payload.chatName,
+      callType: payload.callType,
+      statusLabel: payload.statusLabel,
+      description: payload.description,
+      level: payload.level,
+    });
+    setHasUnreadTrayNotification(true);
+  }, []);
+
+  const pushFacilityTrayNotification = React.useCallback((payload: {
+    category: string;
+    title: string;
+    description?: string;
+    level?: TrayToastLevel;
+    targetView?: string;
+    timestampUtc?: string;
+  }) => {
+    setLastTrayNotification({
+      kind: 'facility',
+      receivedAtMs: Date.now(),
+      timestampUtc: payload.timestampUtc || new Date().toISOString(),
+      category: payload.category,
+      title: payload.title,
+      description: payload.description,
+      level: payload.level || 'info',
+      targetView: payload.targetView,
+    });
+    setHasUnreadTrayNotification(true);
+  }, []);
+
+  React.useEffect(() => {
+    onTrayToastListener = (event: TrayToastEvent) => {
+      if (Date.now() - lastRichTrayAtRef.current < 300) {
+        return;
+      }
+      const meta = inferFacilityNotificationMeta(event.title, event.description);
+      pushFacilityTrayNotification({
+        category: meta.category,
+        title: event.title,
+        description: event.description,
+        level: event.level,
+        targetView: meta.targetView,
+        timestampUtc: event.timestampUtc,
+      });
+    };
+    return () => {
+      onTrayToastListener = null;
+    };
+  }, [pushFacilityTrayNotification]);
+  const preloadedChatMessageIdsRef = React.useRef<Set<number>>(new Set());
   const [formActionStatus, setFormActionStatus] = React.useState<{ message: string, isSuccess: boolean } | null>(null);
 
   React.useEffect(() => {
@@ -7193,19 +7845,19 @@ export default function App() {
       return 'double';
     }
 
-    const sentTime = new Date(msg.sentAt).getTime();
+    const sentTime = parseUtcTimestampOrNow(msg.sentAt);
 
     if (chat.isGroup) {
       const lastMsg = chatMessages.filter(m => m.chatId === chat.id).pop() || chat.lastMessage;
       if (!lastMsg) {
         return 'double';
       }
-      const lastMsgSentTime = new Date(lastMsg.sentAt).getTime();
+      const lastMsgSentTime = parseUtcTimestampOrNow(lastMsg.sentAt);
       
       const allRecipientsReadLastMsg = recipients.every(p => {
         const readAtStr = p.lastReadAt ?? (p as any).LastReadAt;
         if (!readAtStr) return false;
-        const readTime = new Date(readAtStr).getTime();
+        const readTime = parseUtcTimestampOrNow(readAtStr);
         return readTime >= lastMsgSentTime;
       });
 
@@ -7223,7 +7875,7 @@ export default function App() {
       if (!readAtStr) {
         return 'single';
       }
-      const readTime = new Date(readAtStr).getTime();
+      const readTime = parseUtcTimestampOrNow(readAtStr);
       if (readTime >= sentTime) {
         return 'blue';
       } else {
@@ -7360,6 +8012,7 @@ export default function App() {
 
   // Call Actions
   const handleStartCall = React.useCallback(async (chatId: number, type: CallType) => {
+    unlockCallAudio();
     try {
       const token = localStorage.getItem('token');
       const payload: StartCallDto = { chatId, type };
@@ -7524,6 +8177,7 @@ export default function App() {
   }, [activeCall, getCurrentCallPersonId, handleEndCall, handleRejectCall]);
 
   const handleAcceptCall = React.useCallback(async (callId: number, chatId: number) => {
+    unlockCallAudio();
     try {
       const currentUserId = getCurrentCallPersonId();
       const targetCall = callLogs.find(l => (l as any).callId === callId || l.id === callId) || (activeCallRef.current?.id === callId ? activeCallRef.current : null);
@@ -7837,34 +8491,67 @@ export default function App() {
     setIsCallLogsLoading(true);
     setCallLogPage(1);
     setHasMoreCallLogs(true);
+
+    const storedPersonIdRaw = localStorage.getItem('personId');
+    const storedPersonId = storedPersonIdRaw ? parseInt(storedPersonIdRaw, 10) : undefined;
+    const effectivePersonId = userProfile?.id ?? (Number.isFinite(storedPersonId) ? storedPersonId : undefined);
+
+    const cachedStr = localStorage.getItem('call_logs_cache');
+    let cachedLogs: CallLogDto[] = [];
+    if (cachedStr) {
+      try {
+        const parsed = JSON.parse(cachedStr);
+        if (Array.isArray(parsed)) {
+          cachedLogs = parsed.map((log: any) => {
+            const uStatus = getUserCallStatus(log, effectivePersonId);
+            const isMissed = uStatus === 'missed' || uStatus === 'rejected' || log.status === CallStatus.Missed;
+            return {
+              ...log,
+              duration: isMissed ? "0s" : formatCallDuration(log.startedAt, log.endedAt, log.answeredAt)
+            };
+          });
+        }
+      } catch (e) {
+        console.error('Failed to parse call_logs_cache:', e);
+      }
+    }
+
+    if (cachedLogs.length > 0) {
+      setCallLogs(prev => (prev.length === 0 ? cachedLogs : prev));
+      setHasLoadedCallLogs(true);
+    }
+
     try {
-       const token = localStorage.getItem('token');
-       const res = await apiFetch<any>('/Call/GetCallLogs?page=1&pageSize=50', { 
-         method: 'GET',
-         headers: {
-           'Authorization': `Bearer ${token}`
-         }
-       });
-       const rawData = (res && res.data && Array.isArray(res.data)) ? res.data : (Array.isArray(res) ? res : []);
-       const formatted = rawData.map((log: any) => {
-         const uStatus = getUserCallStatus(log, userProfile?.id);
-         const isMissed = uStatus === 'missed' || uStatus === 'rejected' || log.status === CallStatus.Missed;
-         return {
-           ...log,
-           duration: isMissed ? "0s" : formatCallDuration(log.startedAt, log.endedAt, log.answeredAt)
-         };
-       });
-       setCallLogs(formatted);
-       setHasLoadedCallLogs(true);
-       if (rawData.length < 50) {
-         setHasMoreCallLogs(false);
-       }
-     } catch (err) {
-       console.error("Failed to load call logs", err);
-       setCallLogs([]);
-     } finally {
-       setIsCallLogsLoading(false);
-     }
+      const token = localStorage.getItem('token');
+      const res = await apiFetch<any>('/Call/GetCallLogs?page=1&pageSize=50', { 
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      const rawData = (res && res.data && Array.isArray(res.data)) ? res.data : (Array.isArray(res) ? res : []);
+      localStorage.setItem('call_logs_cache', JSON.stringify(rawData));
+      const formatted = rawData.map((log: any) => {
+        const uStatus = getUserCallStatus(log, effectivePersonId);
+        const isMissed = uStatus === 'missed' || uStatus === 'rejected' || log.status === CallStatus.Missed;
+        return {
+          ...log,
+          duration: isMissed ? "0s" : formatCallDuration(log.startedAt, log.endedAt, log.answeredAt)
+        };
+      });
+      setCallLogs(formatted);
+      setHasLoadedCallLogs(true);
+      if (rawData.length < 50) {
+        setHasMoreCallLogs(false);
+      }
+    } catch (err) {
+      console.error("Failed to load call logs", err);
+      if (cachedLogs.length === 0) {
+        setCallLogs([]);
+      }
+    } finally {
+      setIsCallLogsLoading(false);
+    }
   }, [hasLoadedCallLogs, getUserCallStatus, userProfile?.id]);
 
   const fetchMoreCallLogs = React.useCallback(async () => {
@@ -7966,6 +8653,27 @@ export default function App() {
       setHasLoadedChats(true);
       if (fetchedChats.length > 0) {
         fetchUnreadCountsForAllChats(fetchedChats);
+        const chatsToPreload = fetchedChats
+          .filter(c => c.id != null && !preloadedChatMessageIdsRef.current.has(c.id))
+          .slice(0, 15);
+        if (chatsToPreload.length > 0) {
+          chatsToPreload.forEach(c => preloadedChatMessageIdsRef.current.add(c.id));
+          void Promise.allSettled(
+            chatsToPreload.map(async (chat) => {
+              const cacheKey = `messages_cache_${chat.id}`;
+              try {
+                const messages = await apiFetch<MessageDto[]>(
+                  `/Message/GetChatMessages?chatId=${chat.id}&page=1&pageSize=100`,
+                  { method: 'GET' }
+                );
+                const fetchedMessages = (messages || []).map(normalizeMessage);
+                localStorage.setItem(cacheKey, JSON.stringify(fetchedMessages));
+              } catch {
+                preloadedChatMessageIdsRef.current.delete(chat.id);
+              }
+            })
+          );
+        }
       }
     } catch (err: any) {
       if (cachedChats.length === 0) {
@@ -7978,6 +8686,20 @@ export default function App() {
     }
   };
   loadMyChatsRef.current = loadMyChats;
+
+  React.useEffect(() => {
+    if (isLoggedIn && !fetchedViewsRef.current['chats-preload']) {
+      fetchedViewsRef.current['chats-preload'] = true;
+      void loadMyChatsRef.current?.(false);
+    }
+  }, [isLoggedIn]);
+
+  React.useEffect(() => {
+    if (isLoggedIn && !fetchedViewsRef.current['call-logs-preload']) {
+      fetchedViewsRef.current['call-logs-preload'] = true;
+      void fetchCallLogs(false);
+    }
+  }, [isLoggedIn, fetchCallLogs]);
 
   React.useEffect(() => {
     if (isChatModalOpen && !hasLoadedChats) {
@@ -8326,6 +9048,15 @@ export default function App() {
         }
         updateSyncDevice(type, dataId, normalizedData, 'add');
         updateSectionsAndRoomsWithFacilityItem(type, normalizedData, 'add');
+        const createdName = getProp(normalizedData, `${type}Name`) || getProp(normalizedData, 'name') || `${t} #${dataId}`;
+        pushFacilityTrayNotification({
+          category: t,
+          title: `${t} Created`,
+          description: String(createdName),
+          level: 'success',
+          targetView: `facility-${type === 'utility' ? 'utilities' : `${type}s`}`,
+          timestampUtc: normalizedData.createdOn || normalizedData.createdAt || new Date().toISOString(),
+        });
       });
       hs.on(`${t}Updated`, (data) => {
         const setter = ({ 'Light': setLights, 'Appliance': setAppliances, 'Utility': setUtilities, 'Camera': setCameras, 'Door': setDoors, 'Window': setWindows, 'External': setExternals }[t]);
@@ -8357,6 +9088,33 @@ export default function App() {
         }
         updateSyncDevice(type, dataId, data, 'update');
         updateSectionsAndRoomsWithFacilityItem(type, data, 'update');
+        const hasUtilityStateChange = t !== 'Utility' ||
+          data?.isActive !== undefined || data?.IsActive !== undefined ||
+          data?.powerActive !== undefined || data?.utilityComponent !== undefined ||
+          data?.utilityName !== undefined || data?.UtilityName !== undefined;
+        if (hasUtilityStateChange && dataId !== undefined && dataId !== null) {
+          const itemName = getProp(data, `${type}Name`) || getProp(data, 'name') || `${t} #${dataId}`;
+          const isLocked = getProp(data, 'isLocked');
+          const isOpen = getProp(data, 'isOpen');
+          const isActiveVal = getProp(data, 'isActive');
+          const stateText = isLocked === true
+            ? 'Locked'
+            : isOpen === true
+            ? 'Opened'
+            : isActiveVal === true
+            ? 'Activated'
+            : isActiveVal === false
+            ? 'Turned Off'
+            : 'Updated';
+          pushFacilityTrayNotification({
+            category: t,
+            title: `${t} ${stateText}`,
+            description: String(itemName),
+            level: 'info',
+            targetView: `facility-${type === 'utility' ? 'utilities' : `${type}s`}`,
+            timestampUtc: data?.lastModifiedOn || data?.createdOn || data?.createdAt || new Date().toISOString(),
+          });
+        }
       });
       hs.on(`${t}Deleted`, (data) => {
         const id = typeof data === 'object' ? (data.id ?? data.Id) : data;
@@ -8366,8 +9124,25 @@ export default function App() {
         }
         updateSyncDevice(type, id, {}, 'delete');
         updateSectionsAndRoomsWithFacilityItem(type, { id }, 'delete');
+        pushFacilityTrayNotification({
+          category: t,
+          title: `${t} Removed`,
+          description: `${t} #${id} was deleted.`,
+          level: 'warning',
+          targetView: `facility-${type === 'utility' ? 'utilities' : `${type}s`}`,
+          timestampUtc: new Date().toISOString(),
+        });
       });
       hs.on(`${t}Triggered`, (data) => {
+        pushFacilityTrayNotification({
+          category: t,
+          title: `${t} Triggered`,
+          description: data?.message || getProp(data, `${type}Name`) || `${t} alert triggered.`,
+          level: 'warning',
+          targetView: `facility-${type === 'utility' ? 'utilities' : `${type}s`}`,
+          timestampUtc: data?.lastModifiedOn || data?.timestamp || new Date().toISOString(),
+        });
+        lastRichTrayAtRef.current = Date.now();
         toast.info(`${t} triggered`, { description: data.message });
         updateSyncDevice(type, (data.id ?? data.Id), data, 'update');
         updateSectionsAndRoomsWithFacilityItem(type, data, 'update');
@@ -8398,6 +9173,14 @@ export default function App() {
         return [...prev, { ...data, id: dataId, name: data.roomName || data.name, section: data.sectionId?.toString() || data.SectionId?.toString() || data.sectionName || data.SectionName || data.section || data.Section || '' }];
       });
       updateSectionsAndRoomsWithFacilityItem('room', data, 'add');
+      pushFacilityTrayNotification({
+        category: 'Room',
+        title: 'Room Created',
+        description: String(data.roomName || data.name || `Room #${dataId}`),
+        level: 'success',
+        targetView: 'facility-rooms',
+        timestampUtc: data.createdOn || new Date().toISOString(),
+      });
     });
     hs.on("RoomUpdated", (data) => {
       const dataId = data.id ?? data.Id;
@@ -8417,6 +9200,14 @@ export default function App() {
         section: data.sectionId?.toString() || data.SectionId?.toString() || data.sectionName || data.SectionName || data.section || data.Section || r.section || '' 
       } : r));
       updateSectionsAndRoomsWithFacilityItem('room', data, 'update');
+      pushFacilityTrayNotification({
+        category: 'Room',
+        title: 'Room Updated',
+        description: String(data.roomName || data.name || `Room #${dataId}`),
+        level: 'info',
+        targetView: 'facility-rooms',
+        timestampUtc: data.lastModifiedOn || new Date().toISOString(),
+      });
     });
     hs.on("RoomDeleted", (id) => {
       const deletedId = typeof id === 'object' ? (id.id ?? id.Id) : id;
@@ -8424,31 +9215,75 @@ export default function App() {
         setRooms(prev => prev.filter(r => r.id.toString() !== deletedId.toString()));
         setUserRooms(prev => prev.filter(r => r.id.toString() !== deletedId.toString()));
         updateSectionsAndRoomsWithFacilityItem('room', { id: deletedId }, 'delete');
+        pushFacilityTrayNotification({
+          category: 'Room',
+          title: 'Room Removed',
+          description: `Room #${deletedId} was deleted.`,
+          level: 'warning',
+          targetView: 'facility-rooms',
+          timestampUtc: new Date().toISOString(),
+        });
       }
     });
     
-    hs.on("SectionCreated", (data) => setSections(prev => {
-      const dataId = data.sectionId ?? data.id ?? data.Id;
-      if (dataId !== undefined && dataId !== null && prev.some(s => s.id.toString() === dataId.toString())) return prev;
-      return [...prev, mapSection(data)];
-    }));
+    hs.on("SectionCreated", (data) => {
+      setSections(prev => {
+        const dataId = data.sectionId ?? data.id ?? data.Id;
+        if (dataId !== undefined && dataId !== null && prev.some(s => s.id.toString() === dataId.toString())) return prev;
+        return [...prev, mapSection(data)];
+      });
+      pushFacilityTrayNotification({
+        category: 'Section',
+        title: 'Section Created',
+        description: String(data.sectionName || data.name || 'New Section'),
+        level: 'success',
+        targetView: 'facility-sections',
+        timestampUtc: data.createdOn || new Date().toISOString(),
+      });
+    });
     hs.on("SectionUpdated", (data) => {
       const secKey = data.sectionId ?? data.id ?? data.Id;
       if (secKey !== undefined && secKey !== null) {
         triggerItemShake([`section-${secKey}`, data.id !== undefined ? `section-${data.id}` : ''], false);
       }
       setSections(prev => prev.map(s => s.id.toString() === (secKey ?? '').toString() ? { ...s, ...mapSection(data) } : s));
+      pushFacilityTrayNotification({
+        category: 'Section',
+        title: 'Section Updated',
+        description: String(data.sectionName || data.name || `Section #${secKey}`),
+        level: 'info',
+        targetView: 'facility-sections',
+        timestampUtc: data.lastModifiedOn || new Date().toISOString(),
+      });
     });
     hs.on("SectionDeleted", (id) => {
       const deletedId = typeof id === 'object' ? (id.sectionId ?? id.id ?? id.Id) : id;
       setSections(prev => prev.filter(s => s.id.toString() !== (deletedId ?? '').toString()));
+      pushFacilityTrayNotification({
+        category: 'Section',
+        title: 'Section Removed',
+        description: `Section #${deletedId} was deleted.`,
+        level: 'warning',
+        targetView: 'facility-sections',
+        timestampUtc: new Date().toISOString(),
+      });
     });
     
-    hs.on("ExternalCreated", (data) => setExternals(prev => {
-      const dataId = data.id ?? data.Id;
-      if (dataId !== undefined && dataId !== null && prev.some(e => e.id.toString() === dataId.toString())) return prev;
-      return [...prev, data];
-    }));
+    hs.on("ExternalCreated", (data) => {
+      setExternals(prev => {
+        const dataId = data.id ?? data.Id;
+        if (dataId !== undefined && dataId !== null && prev.some(e => e.id.toString() === dataId.toString())) return prev;
+        return [...prev, data];
+      });
+      pushFacilityTrayNotification({
+        category: 'External',
+        title: 'External Added',
+        description: String(data.externalName || data.ExternalName || data.name || data.Name || `External #${data.id ?? data.Id ?? ''}`),
+        level: 'success',
+        targetView: 'facility-externals',
+        timestampUtc: data.createdOn || data.CreatedOn || new Date().toISOString(),
+      });
+    });
     hs.on("ExternalsCreated", (data) => {
       const items = Array.isArray(data) ? data : [data];
       items.forEach(item => {
@@ -8462,6 +9297,19 @@ export default function App() {
           updateSectionsAndRoomsWithFacilityItem('external', item, 'add');
         }
       });
+      if (items.length > 0) {
+        const first = items[0];
+        pushFacilityTrayNotification({
+          category: 'External',
+          title: items.length > 1 ? `${items.length} Externals Added` : 'External Added',
+          description: items.length > 1
+            ? `${items.length} external facilities were added.`
+            : String(first?.externalName || first?.ExternalName || first?.name || first?.Name || `External #${first?.id ?? first?.Id ?? ''}`),
+          level: 'success',
+          targetView: 'facility-externals',
+          timestampUtc: first?.createdOn || first?.CreatedOn || new Date().toISOString(),
+        });
+      }
     });
     hs.on("ExternalUpdated", (data) => {
       const extId = data.id ?? data.Id;
@@ -8469,6 +9317,14 @@ export default function App() {
         triggerItemShake(`external-${extId}`, false);
       }
       setExternals(prev => prev.map(e => (e.id !== undefined && e.id !== null && extId !== undefined && extId !== null) && e.id.toString() === extId.toString() ? { ...e, ...data } : e));
+      pushFacilityTrayNotification({
+        category: 'External',
+        title: 'External Updated',
+        description: String(data.externalName || data.ExternalName || data.name || data.Name || `External #${extId ?? ''}`),
+        level: 'info',
+        targetView: 'facility-externals',
+        timestampUtc: data.lastModifiedOn || data.LastModifiedOn || new Date().toISOString(),
+      });
     });
     hs.on("ExternalsUpdated", (data) => {
       const items = Array.isArray(data) ? data : [data];
@@ -8494,102 +9350,162 @@ export default function App() {
           updateSectionsAndRoomsWithFacilityItem('external', item, 'update');
         }
       });
+      if (items.length > 0) {
+        const first = items[0];
+        pushFacilityTrayNotification({
+          category: 'External',
+          title: items.length > 1 ? `${items.length} Externals Updated` : 'External Updated',
+          description: items.length > 1
+            ? `${items.length} external facilities were updated.`
+            : String(first?.externalName || first?.ExternalName || first?.name || first?.Name || `External #${first?.id ?? first?.Id ?? ''}`),
+          level: 'info',
+          targetView: 'facility-externals',
+          timestampUtc: first?.lastModifiedOn || first?.LastModifiedOn || new Date().toISOString(),
+        });
+      }
     });
     hs.on("ExternalDeleted", (id) => {
       const deletedId = typeof id === 'object' ? (id.id ?? id.Id) : id;
       if (deletedId === undefined || deletedId === null) return;
       setExternals(prev => prev.filter(e => e.id.toString() !== deletedId.toString()));
+      pushFacilityTrayNotification({
+        category: 'External',
+        title: 'External Removed',
+        description: `External #${deletedId} was deleted.`,
+        level: 'warning',
+        targetView: 'facility-externals',
+        timestampUtc: new Date().toISOString(),
+      });
     });
     
-    hs.on("HardwareCreated", (data) => setHardwares(prev => {
-      const normalized = normalizeHardwareDto(data, appNamesDetailList, utilities);
-      if (normalized.id && prev.some(h => h.id.toString() === normalized.id.toString())) return prev;
-      return [...prev, normalized];
-    }));
-    hs.on("HardwareUpdated", (data) => setHardwares(prev => prev.map(h => {
-      const dataId = data?.id ?? data?.Id;
-      if (h.id !== undefined && h.id !== null && dataId !== undefined && dataId !== null && h.id.toString() === dataId.toString()) {
-        return normalizeHardwareDto({ ...h, ...data }, appNamesDetailList, utilities);
-      }
-      return h;
-    })));
+    hs.on("HardwareCreated", (data) => {
+      setHardwares(prev => {
+        const normalized = normalizeHardwareDto(data, appNamesDetailList, utilities);
+        if (normalized.id && prev.some(h => h.id.toString() === normalized.id.toString())) return prev;
+        return [...prev, normalized];
+      });
+      pushFacilityTrayNotification({
+        category: 'Hardware',
+        title: 'Hardware Added',
+        description: String(data?.name || data?.Name || data?.hardwareName || data?.HardwareName || data?.chipId || data?.ChipId || `Hardware #${data?.id ?? data?.Id ?? ''}`),
+        level: 'success',
+        targetView: 'facility-hardware',
+        timestampUtc: data?.createdOn || data?.CreatedOn || new Date().toISOString(),
+      });
+    });
+    hs.on("HardwareUpdated", (data) => {
+      setHardwares(prev => prev.map(h => {
+        const dataId = data?.id ?? data?.Id;
+        if (h.id !== undefined && h.id !== null && dataId !== undefined && dataId !== null && h.id.toString() === dataId.toString()) {
+          return normalizeHardwareDto({ ...h, ...data }, appNamesDetailList, utilities);
+        }
+        return h;
+      }));
+      pushFacilityTrayNotification({
+        category: 'Hardware',
+        title: 'Hardware Updated',
+        description: String(data?.name || data?.Name || data?.hardwareName || data?.HardwareName || data?.chipId || data?.ChipId || `Hardware #${data?.id ?? data?.Id ?? ''}`),
+        level: 'info',
+        targetView: 'facility-hardware',
+        timestampUtc: data?.lastModifiedOn || data?.LastModifiedOn || new Date().toISOString(),
+      });
+    });
     
-    hs.on("ActionCreated", (data) => setActions(prev => {
+    hs.on("ActionCreated", (data) => {
       const dataId = data.id ?? data.Id ?? data.actionId ?? data.ActionId;
-      if (dataId !== undefined && dataId !== null && prev.some(a => a.id.toString() === dataId.toString())) return prev;
-      
       const isPriv = !!(data.isPrivate ?? data.IsPrivate);
       const actionPersonId = data.personId ?? data.PersonId ?? data.createdBy ?? data.CreatedBy;
       const currentUserId = userProfileRef.current?.id ?? userProfileRef.current?.getUserDto?.personId;
+      const isHiddenPrivate = isPriv && actionPersonId !== undefined && actionPersonId !== null && currentUserId !== undefined && currentUserId !== null && actionPersonId.toString() !== currentUserId.toString();
 
-      if (isPriv && actionPersonId !== undefined && actionPersonId !== null && currentUserId !== undefined && currentUserId !== null) {
-        if (actionPersonId.toString() !== currentUserId.toString()) {
-          return prev;
-        }
+      setActions(prev => {
+        if (dataId !== undefined && dataId !== null && prev.some(a => a.id.toString() === dataId.toString())) return prev;
+        if (isHiddenPrivate) return prev;
+
+        return [...prev, { 
+          ...data, 
+          id: dataId, 
+          actionName: (data.actionName ?? data.ActionName ?? data.name), 
+          actionDescription: (data.actionDescription ?? data.ActionDescription ?? data.description ?? data.Description), 
+          actionActive: (data.actionActive ?? data.ActionActive ?? false), 
+          actionId: (data.actionId ?? data.ActionId ?? ''), 
+          isPrivate: data.isPrivate ?? data.IsPrivate ?? false,
+          isRecurring: data.isRecurring ?? data.IsRecurring ?? false,
+          time: data.time ?? data.Time ?? '00:00:00',
+          getActionStepDtos: (data.getActionStepDtos ?? data.GetActionStepDtos ?? []),
+          createdBy: data.createdBy ?? data.CreatedBy,
+          createdByName: data.createdByName ?? data.CreatedByName,
+          createdOn: data.createdOn ?? data.CreatedOn,
+          lastModifiedBy: data.lastModifiedBy ?? data.LastModifiedBy,
+          lastModifiedByName: data.lastModifiedByName ?? data.LastModifiedByName,
+          lastModifiedOn: data.lastModifiedOn ?? data.LastModifiedOn,
+          personId: data.personId ?? data.PersonId
+        }];
+      });
+
+      if (!isHiddenPrivate) {
+        pushFacilityTrayNotification({
+          category: 'Action',
+          title: 'Action Created',
+          description: String(data.actionName ?? data.ActionName ?? data.name ?? `Action #${dataId ?? ''}`),
+          level: 'success',
+          targetView: 'facility-actions',
+          timestampUtc: data.createdOn ?? data.CreatedOn ?? new Date().toISOString(),
+        });
       }
-
-      return [...prev, { 
-        ...data, 
-        id: dataId, 
-        actionName: (data.actionName ?? data.ActionName ?? data.name), 
-        actionDescription: (data.actionDescription ?? data.ActionDescription ?? data.description ?? data.Description), 
-        actionActive: (data.actionActive ?? data.ActionActive ?? false), 
-        actionId: (data.actionId ?? data.ActionId ?? ''), 
-        isPrivate: data.isPrivate ?? data.IsPrivate ?? false,
-        isRecurring: data.isRecurring ?? data.IsRecurring ?? false,
-        time: data.time ?? data.Time ?? '00:00:00',
-        getActionStepDtos: (data.getActionStepDtos ?? data.GetActionStepDtos ?? []),
-        createdBy: data.createdBy ?? data.CreatedBy,
-        createdByName: data.createdByName ?? data.CreatedByName,
-        createdOn: data.createdOn ?? data.CreatedOn,
-        lastModifiedBy: data.lastModifiedBy ?? data.LastModifiedBy,
-        lastModifiedByName: data.lastModifiedByName ?? data.LastModifiedByName,
-        lastModifiedOn: data.lastModifiedOn ?? data.LastModifiedOn,
-        personId: data.personId ?? data.PersonId
-      }];
-    }));
+    });
     hs.on("ActionUpdated", (data) => {
       const actKey = data.id ?? data.Id ?? data.actionId ?? data.ActionId;
       if (actKey !== undefined && actKey !== null) {
         triggerItemShake(`action-${actKey}`, false);
       }
-      setActions(prev => {
-      const dataId = actKey;
       const isPriv = !!(data.isPrivate ?? data.IsPrivate);
       const actionPersonId = data.personId ?? data.PersonId ?? data.createdBy ?? data.CreatedBy;
       const currentUserId = userProfileRef.current?.id ?? userProfileRef.current?.getUserDto?.personId;
+      const isHiddenPrivate = isPriv && actionPersonId !== undefined && actionPersonId !== null && currentUserId !== undefined && currentUserId !== null && actionPersonId.toString() !== currentUserId.toString();
 
-      if (isPriv && actionPersonId !== undefined && actionPersonId !== null && currentUserId !== undefined && currentUserId !== null) {
-        if (actionPersonId.toString() !== currentUserId.toString()) {
+      setActions(prev => {
+        const dataId = actKey;
+        if (isHiddenPrivate) {
           return prev.filter(a => a.id.toString() !== dataId?.toString());
         }
-      }
 
-      return prev.map(a => {
-        if (a.id !== undefined && a.id !== null && dataId !== undefined && dataId !== null && a.id.toString() === dataId.toString()) {
-          return { 
-            ...a, 
-            ...data,
-            actionName: data.actionName ?? data.ActionName ?? data.name ?? a.actionName,
-            actionDescription: data.actionDescription ?? data.ActionDescription ?? data.description ?? data.Description ?? a.actionDescription,
-            actionActive: data.actionActive ?? data.ActionActive ?? a.actionActive,
-            actionId: data.actionId ?? data.ActionId ?? a.actionId,
-            isPrivate: data.isPrivate ?? data.IsPrivate ?? a.isPrivate,
-            isRecurring: data.isRecurring ?? data.IsRecurring ?? a.isRecurring,
-            time: data.time ?? data.Time ?? a.time,
-            getActionStepDtos: data.getActionStepDtos ?? data.GetActionStepDtos ?? a.getActionStepDtos,
-            createdBy: data.createdBy ?? data.CreatedBy ?? a.createdBy,
-            createdByName: data.createdByName ?? data.CreatedByName ?? a.createdByName,
-            createdOn: data.createdOn ?? data.CreatedOn ?? a.createdOn,
-            lastModifiedBy: data.lastModifiedBy ?? data.LastModifiedBy ?? a.lastModifiedBy,
-            lastModifiedByName: data.lastModifiedByName ?? data.LastModifiedByName ?? a.lastModifiedByName,
-            lastModifiedOn: data.lastModifiedOn ?? data.LastModifiedOn ?? a.lastModifiedOn,
-            personId: data.personId ?? data.PersonId ?? a.personId
-          };
-        }
-        return a;
+        return prev.map(a => {
+          if (a.id !== undefined && a.id !== null && dataId !== undefined && dataId !== null && a.id.toString() === dataId.toString()) {
+            return { 
+              ...a, 
+              ...data,
+              actionName: data.actionName ?? data.ActionName ?? data.name ?? a.actionName,
+              actionDescription: data.actionDescription ?? data.ActionDescription ?? data.description ?? data.Description ?? a.actionDescription,
+              actionActive: data.actionActive ?? data.ActionActive ?? a.actionActive,
+              actionId: data.actionId ?? data.ActionId ?? a.actionId,
+              isPrivate: data.isPrivate ?? data.IsPrivate ?? a.isPrivate,
+              isRecurring: data.isRecurring ?? data.IsRecurring ?? a.isRecurring,
+              time: data.time ?? data.Time ?? a.time,
+              getActionStepDtos: data.getActionStepDtos ?? data.GetActionStepDtos ?? a.getActionStepDtos,
+              createdBy: data.createdBy ?? data.CreatedBy ?? a.createdBy,
+              createdByName: data.createdByName ?? data.CreatedByName ?? a.createdByName,
+              createdOn: data.createdOn ?? data.CreatedOn ?? a.createdOn,
+              lastModifiedBy: data.lastModifiedBy ?? data.LastModifiedBy ?? a.lastModifiedBy,
+              lastModifiedByName: data.lastModifiedByName ?? data.LastModifiedByName ?? a.lastModifiedByName,
+              lastModifiedOn: data.lastModifiedOn ?? data.LastModifiedOn ?? a.lastModifiedOn,
+              personId: data.personId ?? data.PersonId ?? a.personId
+            };
+          }
+          return a;
+        });
       });
-      });
+
+      if (!isHiddenPrivate) {
+        pushFacilityTrayNotification({
+          category: 'Action',
+          title: 'Action Updated',
+          description: String(data.actionName ?? data.ActionName ?? data.name ?? `Action #${actKey ?? ''}`),
+          level: 'info',
+          targetView: 'facility-actions',
+          timestampUtc: data.lastModifiedOn ?? data.LastModifiedOn ?? new Date().toISOString(),
+        });
+      }
     });
     hs.on("ActionActivationChanged", (data) => {
       const actId = data.actionId ?? data.ActionId ?? data.id ?? data.Id;
@@ -8597,12 +9513,28 @@ export default function App() {
       if (actId !== undefined && actId !== null) {
         triggerItemShake(`action-${actId}`, false);
         setActions(prev => prev.map(a => a.id.toString() === actId.toString() ? { ...a, actionActive: !!isActive } : a));
+        pushFacilityTrayNotification({
+          category: 'Action',
+          title: `Action ${isActive ? 'Activated' : 'Deactivated'}`,
+          description: String(data.actionName || data.ActionName || `Action #${actId}`),
+          level: isActive ? 'success' : 'info',
+          targetView: 'facility-actions',
+          timestampUtc: data.lastModifiedOn || new Date().toISOString(),
+        });
       }
     });
     hs.on("ActionDeleted", (id) => {
       const deletedId = typeof id === 'object' ? (id.id ?? id.Id) : id;
       if (deletedId === undefined || deletedId === null) return;
       setActions(prev => prev.filter(a => a.id.toString() !== deletedId.toString()));
+      pushFacilityTrayNotification({
+        category: 'Action',
+        title: 'Action Removed',
+        description: `Action #${deletedId} was deleted.`,
+        level: 'warning',
+        targetView: 'facility-actions',
+        timestampUtc: new Date().toISOString(),
+      });
     });
     
     hs.on("ActionStepAdded", (data) => { if((data.data ?? data.Data)) setActions(prev => prev.map(a => a.id === (data.actionId ?? data.ActionId) ? (data.data ?? data.Data) : a)); });
@@ -8718,6 +9650,13 @@ export default function App() {
         }
         return [...prev, dto];
       });
+      lastRichTrayAtRef.current = Date.now();
+      setLastTrayNotification({
+        kind: 'device',
+        receivedAtMs: Date.now(),
+        session: dto,
+      });
+      setHasUnreadTrayNotification(true);
 
       if (
         isNewAlert &&
@@ -8965,12 +9904,22 @@ export default function App() {
       if (!isMe) {
         // Show floating notification if chat modal is closed OR we're not on this chat
         if (!isChatOpen || activeChatIdVal?.toString() !== msg.chatId?.toString()) {
+          const popupMsg: MessageDto = {
+            ...msg,
+            sentAt: msg.sentAt || (msg as any).createdAt || new Date().toISOString(),
+          };
+          setLastTrayNotification({
+            kind: 'message',
+            receivedAtMs: Date.now(),
+            message: popupMsg,
+          });
+          setHasUnreadTrayNotification(true);
           setChatPopups(p => {
-            if (p.some(m => m.id === msg.id)) return p;
-            return [...p, msg];
+            if (p.some(m => m.id === popupMsg.id)) return p;
+            return [...p, popupMsg];
           });
           setTimeout(() => {
-            setChatPopups(p => p.filter(x => x.id !== msg.id));
+            setChatPopups(p => p.filter(x => x.id !== popupMsg.id));
           }, 5000);
         }
 
@@ -9796,20 +10745,32 @@ export default function App() {
     }
   };
 
+  const hasMessageMediaOrDocument = React.useCallback((msg?: MessageDto | null): boolean => {
+    if (!msg) return false;
+    const rawType = msg.type as any;
+    const isNonTextType =
+      (typeof rawType === 'number' && rawType !== MessageType.Text) ||
+      (typeof rawType === 'string' && rawType.trim().toLowerCase() !== 'text' && rawType.trim() !== '0');
+    if (isNonTextType) return true;
+    if (Array.isArray(msg.attachments) && msg.attachments.length > 0) return true;
+    if ((msg as any).audioUrl || (msg as any).fileUrl || (msg as any).mediaUrl || (msg as any).documentUrl) return true;
+    return false;
+  }, []);
+
   const handleForwardMessage = async (targetChatId: number) => {
     if (!forwardingMessage) return;
+    if (hasMessageMediaOrDocument(forwardingMessage)) {
+      toast.error('Messages containing media or document files cannot be forwarded.');
+      setIsForwardModalOpen(false);
+      setForwardingMessage(null);
+      return;
+    }
     
     const sendDto: SendMessageDto = {
       chatId: targetChatId,
       content: forwardingMessage.content,
       type: forwardingMessage.type,
-      attachments: (forwardingMessage.attachments || []).map(att => ({
-        fileName: att.fileName,
-        filePath: att.filePath,
-        contentType: att.contentType,
-        fileSize: att.fileSize,
-        thumbnailPath: att.thumbnailPath,
-      })),
+      attachments: [],
     };
 
     try {
@@ -13991,8 +14952,13 @@ export default function App() {
                 >
                   <CardContent className="p-6">
                     <div className="flex items-start justify-between">
-                      <div className="rounded-2xl bg-primary/10 p-4 text-primary group-hover:bg-primary group-hover:text-primary-foreground transition-colors">
-                        <Icon className="h-8 w-8" />
+                      <div className={cn(
+                        "rounded-2xl p-4 transition-colors duration-500 ease-in-out group-hover:bg-primary group-hover:text-primary-foreground",
+                        active > 0 ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground"
+                      )}>
+                        <StateBounceIcon stateKey={active > 0 ? 'active' : 'idle'}>
+                          <Icon className="h-8 w-8 transition-colors duration-500 ease-in-out" />
+                        </StateBounceIcon>
                       </div>
                       <ChevronRight className="h-5 w-5 text-slate-500 dark:text-zinc-400 group-hover:text-primary transition-colors" />
                     </div>
@@ -14325,7 +15291,7 @@ export default function App() {
                     <div className="space-y-1.5 bg-muted/10 p-4 rounded-xl border text-left">
                       <span className="text-[10px] uppercase font-bold tracking-wider text-slate-500 dark:text-zinc-400 block text-left">Timestamp of Event</span>
                       <div className="text-xs font-medium space-y-1.5 text-left">
-                        <p className="flex items-center gap-2"><Clock className="h-3.5 w-3.5 text-primary" /> <span className="text-foreground font-semibold">Time:</span> {formatRelativeTime(selectedLog.timeOfAction)} <span className="text-slate-400 font-normal text-[11px]">({new Date(selectedLog.timeOfAction).toLocaleString()})</span></p>
+                        <p className="flex items-center gap-2"><Clock className="h-3.5 w-3.5 text-primary" /> <span className="text-foreground font-semibold">Time:</span> {formatRelativeTime(selectedLog.timeOfAction)} <span className="text-slate-400 font-normal text-[11px]">({formatUtcDateTime(selectedLog.timeOfAction)} UTC)</span></p>
                         <p className="flex items-center gap-2 text-slate-500 dark:text-zinc-400"><CalendarDays className="h-3.5 w-3.5" /> <span className="font-semibold text-[11px]">UTC:</span> <span className="font-mono text-[11px]">{selectedLog.timeOfAction}</span></p>
                       </div>
                     </div>
@@ -15482,13 +16448,18 @@ export default function App() {
                         <RoomIcon className="h-24 w-24" />
                       </div>
                       <div className="relative z-10 space-y-4">
-                        <div className="h-12 w-12 rounded-2xl bg-primary/10 flex items-center justify-center text-primary group-hover:scale-110 transition-transform">
-                          <span
-                            key={`user-room-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
-                            className={cn("inline-flex", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        <div className={cn(
+                          "h-12 w-12 rounded-2xl flex items-center justify-center group-hover:scale-110 transition-[transform,background-color,color] duration-500 ease-in-out",
+                          activeCount > 0
+                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                            : "bg-primary/10 text-muted-foreground"
+                        )}>
+                          <StateBounceIcon
+                            stateKey={activeCount > 0 ? 'active' : 'idle'}
+                            shakeKey={shakingItems[`room-${room.id}`] || 0}
                           >
-                            <RoomIcon className="h-6 w-6" />
-                          </span>
+                            <RoomIcon className="h-6 w-6 transition-colors duration-500 ease-in-out" />
+                          </StateBounceIcon>
                         </div>
                         <div>
                           <h3 className="font-bold text-lg text-slate-900 dark:text-zinc-100">{room.name}</h3>
@@ -15626,12 +16597,12 @@ export default function App() {
             </Card>
             <Card 
               className={cn(
-                "p-6 flex flex-col items-center justify-center gap-3 transition-all duration-300 border-2 select-none",
+                "p-6 flex flex-col items-center justify-center gap-3 transition-[background-color,border-color,color,opacity,box-shadow] duration-500 ease-in-out border-2 select-none",
                 isRoomLocked 
-                  ? "bg-red-500/5 border-red-500/20 text-red-600 cursor-not-allowed opacity-90" 
+                  ? "bg-red-500/5 border-red-500/20 text-red-600 dark:bg-red-500/10 dark:border-red-500/30 dark:text-red-400 cursor-not-allowed opacity-90" 
                   : isRoomLockActionDisabled
                     ? "bg-muted/40 border-border text-muted-foreground cursor-not-allowed opacity-80"
-                    : "bg-green-500/5 border-green-500/20 text-green-600 hover:bg-green-500/10 cursor-pointer group"
+                    : "bg-green-500/5 border-green-500/20 text-green-600 dark:bg-green-500/10 dark:border-green-500/30 dark:text-green-400 hover:bg-green-500/10 dark:hover:bg-green-500/15 cursor-pointer group"
               )}
               onClick={isRoomLockActionDisabled ? undefined : () => handleLockUnlockedRoomDoors(userRoomId)}
               role="button"
@@ -15639,20 +16610,49 @@ export default function App() {
               title={isRoomLocked ? "All doors in this room are locked. Cannot be clicked." : isRoomLockActionDisabled ? "You do not have permission to control doors in this room." : "Click to lock unlocked doors"}
             >
               <div className={cn(
-                "rounded-full p-4 transition-transform",
-                isRoomLocked ? "bg-red-500/10" : "bg-green-500/10 group-hover:scale-110"
+                "rounded-full p-4 transition-[background-color,transform] duration-500 ease-in-out",
+                isRoomLocked ? "bg-red-500/10 dark:bg-red-500/20" : "bg-green-500/10 dark:bg-green-500/20 group-hover:scale-110"
               )}>
-                {isLockingRoomDoors ? (
-                  <Loader2 className="h-10 w-10 animate-spin" />
-                ) : isRoomLocked ? (
-                  <Lock className="h-10 w-10" />
-                ) : (
-                  <Unlock className="h-10 w-10" />
-                )}
+                <AnimatePresence mode="wait" initial={false}>
+                  {isLockingRoomDoors ? (
+                    <motion.span
+                      key="room-locking"
+                      initial={{ opacity: 0, scale: 0.75 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={{ opacity: 0, scale: 0.75 }}
+                      transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+                      className="inline-flex items-center justify-center"
+                    >
+                      <Loader2 className="h-10 w-10 animate-spin" />
+                    </motion.span>
+                  ) : isRoomLocked ? (
+                    <motion.span
+                      key="room-locked"
+                      initial={{ opacity: 0, scale: 0.72, rotate: -14 }}
+                      animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                      exit={{ opacity: 0, scale: 0.72, rotate: 14 }}
+                      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                      className="inline-flex items-center justify-center"
+                    >
+                      <Lock className="h-10 w-10" />
+                    </motion.span>
+                  ) : (
+                    <motion.span
+                      key="room-unlocked"
+                      initial={{ opacity: 0, scale: 0.72, rotate: 14 }}
+                      animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                      exit={{ opacity: 0, scale: 0.72, rotate: -14 }}
+                      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+                      className="inline-flex items-center justify-center"
+                    >
+                      <Unlock className="h-10 w-10" />
+                    </motion.span>
+                  )}
+                </AnimatePresence>
               </div>
               <div className="text-center">
-                <p className="text-lg font-bold uppercase tracking-wider">{isRoomLocked ? 'Locked' : 'Unlocked'}</p>
-                <p className="text-[10px] text-slate-500 dark:text-zinc-400 font-medium">
+                <p className="text-lg font-bold uppercase tracking-wider transition-colors duration-300">{isRoomLocked ? 'Locked' : 'Unlocked'}</p>
+                <p className="text-[10px] text-slate-500 dark:text-zinc-400 font-medium transition-colors duration-300">
                   {isRoomLocked ? 'All doors locked' : (isLockingRoomDoors ? 'Locking doors...' : 'Click to lock unlocked doors')}
                 </p>
               </div>
@@ -15932,13 +16932,18 @@ export default function App() {
                       <Icon className="h-24 w-24" />
                     </div>
                     <div className="relative z-10 space-y-4">
-                      <div className="h-12 w-12 rounded-2xl bg-primary/10 flex items-center justify-center text-primary">
-                        <span
-                          key={`room-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
-                          className={cn("inline-flex", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                      <div className={cn(
+                        "h-12 w-12 rounded-2xl flex items-center justify-center transition-colors duration-500 ease-in-out",
+                        activeCount > 0
+                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          : "bg-primary/10 text-muted-foreground"
+                      )}>
+                        <StateBounceIcon
+                          stateKey={activeCount > 0 ? 'active' : 'idle'}
+                          shakeKey={shakingItems[`room-${room.id}`] || 0}
                         >
-                          <Icon className="h-6 w-6" />
-                        </span>
+                          <Icon className="h-6 w-6 transition-colors duration-500 ease-in-out" />
+                        </StateBounceIcon>
                       </div>
                       <div>
                         <h3 className="text-xl font-bold">{room.name}</h3>
@@ -16050,12 +17055,15 @@ export default function App() {
                   <div className="flex flex-col relative z-10 gap-2">
                     <div className="flex items-center justify-between w-full">
                       <div className="flex items-center gap-2">
-                        <span
-                          key={`action-icon-${action.id}-${shakingItems[`action-${action.id}`] || 0}`}
-                          className={cn("inline-flex shrink-0", (shakingItems[`action-${action.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        <StateBounceIcon
+                          stateKey={action.actionActive ? 'active' : 'idle'}
+                          shakeKey={shakingItems[`action-${action.id}`] || 0}
                         >
-                          <Play className="h-5 w-5 text-primary shrink-0" />
-                        </span>
+                          <Play className={cn(
+                            "h-5 w-5 shrink-0 transition-colors duration-500 ease-in-out",
+                            action.actionActive ? "text-emerald-500 dark:text-emerald-400" : "text-muted-foreground"
+                          )} />
+                        </StateBounceIcon>
                         <h3 className="text-xl font-bold tracking-tight">{action.actionName}</h3>
                       </div>
                       <div className="flex gap-1 shrink-0">
@@ -16063,8 +17071,8 @@ export default function App() {
                           variant="ghost" 
                           size="icon" 
                           className={cn(
-                            "h-8 w-8 transition-colors",
-                            action.actionActive ? "text-green-500 hover:bg-green-50" : "text-slate-400 hover:bg-slate-50"
+                            "h-8 w-8 transition-colors duration-500 ease-in-out",
+                            action.actionActive ? "text-green-500 hover:bg-green-50 dark:hover:bg-green-950/30" : "text-slate-400 hover:bg-slate-50 dark:hover:bg-zinc-800"
                           )}
                           onClick={async (e) => {
                             e.stopPropagation();
@@ -16091,7 +17099,9 @@ export default function App() {
                             }
                           }}
                         >
-                          {action.actionActive ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                          <StateBounceIcon stateKey={action.actionActive ? 'pause' : 'play'}>
+                            {action.actionActive ? <Pause className="h-4 w-4 transition-colors duration-500 ease-in-out" /> : <Play className="h-4 w-4 transition-colors duration-500 ease-in-out" />}
+                          </StateBounceIcon>
                         </Button>
                       </div>
                     </div>
@@ -16128,7 +17138,7 @@ export default function App() {
                     </div>
                     <div className="flex items-center gap-1.5">
                       <Clock className="h-3 w-3" />
-                      <span>Mod: {action.lastModifiedOn ? format(new Date(action.lastModifiedOn), 'MMM d') : 'N/A'}</span>
+                      <span>Mod: {action.lastModifiedOn ? `${formatUtcDate(action.lastModifiedOn, false)} UTC` : 'N/A'}</span>
                     </div>
                   </div>
                 </Card>
@@ -16393,12 +17403,19 @@ export default function App() {
                   <div className="flex items-start justify-between">
                     <div className="space-y-1">
                       <div className="flex items-center gap-2">
-                        <span
-                          key={`external-icon-${ext.id}-${shakingItems[`external-${ext.id}`] || 0}`}
-                          className={cn("inline-flex shrink-0", (shakingItems[`external-${ext.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        <StateBounceIcon
+                          stateKey={isExternalTriggered(ext) ? 'triggered' : ext.isActive ? 'active' : 'idle'}
+                          shakeKey={shakingItems[`external-${ext.id}`] || 0}
                         >
-                          <Radio className={cn("h-5 w-5 shrink-0 transition-colors", isExternalTriggered(ext) ? "text-destructive" : ext.isActive ? "text-primary" : "text-muted-foreground")} />
-                        </span>
+                          <Radio className={cn(
+                            "h-5 w-5 shrink-0 transition-colors duration-500 ease-in-out",
+                            isExternalTriggered(ext)
+                              ? "text-destructive"
+                              : ext.isActive
+                              ? "text-emerald-500 dark:text-emerald-400"
+                              : "text-muted-foreground"
+                          )} />
+                        </StateBounceIcon>
                         <h3 className="font-bold text-lg">{ext.externalName}</h3>
                       </div>
                       <div className="flex items-center gap-2 mt-0.5">
@@ -16560,16 +17577,23 @@ export default function App() {
               sections.filter(s => (s?.name || '').toLowerCase().includes(sectionSearchQuery.toLowerCase())).map(section => {
                 const sectionRooms = getSectionRooms(section, rooms);
                 const sectionDevices = getSectionDirectDevices(section, devices).filter(d => canViewFacilityItem(d));
+                const sectionRoomIds = new Set(sectionRooms.map(r => r.id?.toString()));
+                const sectionActiveCount =
+                  sectionDevices.filter(d => d.status === 'on' || d.status === 'active' || d.status === 'unlocked' || d.status === 'open').length +
+                  devices.filter(d => sectionRoomIds.has(d.room?.toString() || '') && canViewFacilityItem(d) && (d.status === 'on' || d.status === 'active' || d.status === 'unlocked' || d.status === 'open')).length;
                 
                 return (
                   <div key={section.id} className="space-y-4 group relative">
                     <div className="flex items-center gap-2 border-b pb-2">
-                      <span
-                        key={`section-icon-${section.id}-${shakingItems[`section-${section.id}`] || shakingItems[`section-${section.dbId}`] || 0}`}
-                        className={cn("inline-flex shrink-0", ((shakingItems[`section-${section.id}`] || shakingItems[`section-${section.dbId}`] || 0) > 0) && "animate-subtle-shake")}
+                      <StateBounceIcon
+                        stateKey={sectionActiveCount > 0 ? 'active' : 'idle'}
+                        shakeKey={(shakingItems[`section-${section.id}`] || 0) + (shakingItems[`section-${section.dbId}`] || 0)}
                       >
-                        <LayoutGrid className="h-5 w-5 text-primary" />
-                      </span>
+                        <LayoutGrid className={cn(
+                          "h-5 w-5 transition-colors duration-500 ease-in-out",
+                          sectionActiveCount > 0 ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+                        )} />
+                      </StateBounceIcon>
                       <h2 className="text-xl font-bold">{section.name}</h2>
                       <Badge variant="secondary" className="ml-2 uppercase text-[10px] tracking-wider">
                         {section.type || 'general'}
@@ -16597,21 +17621,25 @@ export default function App() {
                       <div className="space-y-3">
                         <h3 className="text-sm font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">Rooms</h3>
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          {sectionRooms.map(room => (
+                          {sectionRooms.map(room => {
+                            const secRoomActive = devices.some(d => d.room?.toString() === room.id?.toString() && canViewFacilityItem(d) && (d.status === 'on' || d.status === 'active' || d.status === 'unlocked' || d.status === 'open'));
+                            return (
                             <Card key={room.id} className="border cursor-pointer hover:bg-accent transition-colors group relative"
                               onClick={() => setActiveView(`room-${room.id}`)}
                             >
                               <CardContent className="flex items-center gap-3 p-3">
-                                <span
-                                  key={`sec-room-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
-                                  className={cn("inline-flex shrink-0", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                                <StateBounceIcon
+                                  stateKey={secRoomActive ? 'active' : 'idle'}
+                                  shakeKey={shakingItems[`room-${room.id}`] || 0}
+                                  className={cn(secRoomActive ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")}
                                 >
-                                  {iconMap[room.icon] ? React.createElement(iconMap[room.icon], { className: "h-4 w-4" }) : <Sofa className="h-4 w-4" />}
-                                </span>
+                                  {iconMap[room.icon] ? React.createElement(iconMap[room.icon], { className: "h-4 w-4 transition-colors duration-500 ease-in-out" }) : <Sofa className="h-4 w-4 transition-colors duration-500 ease-in-out" />}
+                                </StateBounceIcon>
                                 <span className="text-sm font-medium">{room.name}</span>
                               </CardContent>
                             </Card>
-                          ))}
+                            );
+                          })}
                           {sectionRooms.length === 0 && (
                             <p className="text-xs text-slate-500 dark:text-zinc-400 italic">No rooms in this section.</p>
                           )}
@@ -16715,12 +17743,15 @@ export default function App() {
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent" />
                       <div className="absolute bottom-4 left-4 flex items-center gap-2 text-white">
-                        <span
-                          key={`allroom-icon-${room.id}-${shakingItems[`room-${room.id}`] || 0}`}
-                          className={cn("inline-flex", (shakingItems[`room-${room.id}`] || 0) > 0 && "animate-subtle-shake")}
+                        <StateBounceIcon
+                          stateKey={activeInRoom > 0 ? 'active' : 'idle'}
+                          shakeKey={shakingItems[`room-${room.id}`] || 0}
                         >
-                          <Icon className="h-5 w-5" />
-                        </span>
+                          <Icon className={cn(
+                            "h-5 w-5 transition-colors duration-500 ease-in-out",
+                            activeInRoom > 0 ? "text-emerald-400" : "text-white/85"
+                          )} />
+                        </StateBounceIcon>
                         <span className="font-bold">{room.name}</span>
                       </div>
                     </div>
@@ -16788,12 +17819,20 @@ export default function App() {
                   <ChevronLeft className="h-5 w-5" />
                 </Button>
                 <div className="h-4 w-px bg-border mx-1 shrink-0" />
-                <span
-                  key={`view-title-icon-${isRoom ? roomId : facilityType}-${isRoom ? (shakingItems[`room-${roomId}`] || 0) : 0}`}
-                  className={cn("inline-flex shrink-0", isRoom && (shakingItems[`room-${roomId}`] || 0) > 0 && "animate-subtle-shake")}
-                >
-                  <TitleIcon className="h-8 w-8 text-primary shrink-0" />
-                </span>
+                {(() => {
+                  const hasActiveInView = filteredDevices.some(d => d.status === 'on' || d.status === 'active' || d.status === 'unlocked' || d.status === 'open');
+                  return (
+                    <StateBounceIcon
+                      stateKey={hasActiveInView ? 'active' : 'idle'}
+                      shakeKey={isRoom ? (shakingItems[`room-${roomId}`] || 0) : 0}
+                    >
+                      <TitleIcon className={cn(
+                        "h-8 w-8 shrink-0 transition-colors duration-500 ease-in-out",
+                        hasActiveInView ? "text-emerald-600 dark:text-emerald-400" : "text-primary"
+                      )} />
+                    </StateBounceIcon>
+                  );
+                })()}
                 <h1 className="text-3xl font-bold tracking-tight">{title}</h1>
               </div>
               <p className="text-slate-500 dark:text-zinc-400">Manage all {title?.toLowerCase()} in your home.</p>
@@ -21616,7 +22655,7 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                        <div className="font-medium">{currentRoomDto.createdOn ? format(new Date(currentRoomDto.createdOn), 'PPp') : 'N/A'}</div>
+                        <div className="font-medium">{currentRoomDto.createdOn ? `${formatUtcDateTime(currentRoomDto.createdOn)} UTC` : 'N/A'}</div>
                       </div>
                       
                       <div className="space-y-1">
@@ -21631,7 +22670,7 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified On</span>
-                        <div className="font-medium">{currentRoomDto.lastModifiedOn ? format(new Date(currentRoomDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                        <div className="font-medium">{currentRoomDto.lastModifiedOn ? `${formatUtcDateTime(currentRoomDto.lastModifiedOn)} UTC` : 'Never'}</div>
                       </div>
                     </>
                   )}
@@ -22899,15 +23938,22 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <span
-                key={`modal-ext-${selectedExternal?.id}-${selectedExternal?.id ? (shakingItems[`external-${selectedExternal.id}`] || 0) : 0}`}
-                className={cn(
-                  "inline-flex shrink-0",
-                  selectedExternal?.id && (shakingItems[`external-${selectedExternal.id}`] || 0) > 0 && "animate-subtle-shake"
-                )}
-              >
-                <Radio className="h-5 w-5 text-primary" />
-              </span>
+              {(() => {
+                const liveExt = selectedExternal ? (externals.find(e => e.id === selectedExternal.id) || selectedExternal) : null;
+                const extTriggered = liveExt ? isExternalTriggered(liveExt) : false;
+                const extActive = Boolean(liveExt?.isActive);
+                return (
+                  <StateBounceIcon
+                    stateKey={extTriggered ? 'triggered' : extActive ? 'active' : 'idle'}
+                    shakeKey={selectedExternal?.id ? (shakingItems[`external-${selectedExternal.id}`] || 0) : 0}
+                  >
+                    <Radio className={cn(
+                      "h-5 w-5 transition-colors duration-500 ease-in-out",
+                      extTriggered ? "text-destructive" : extActive ? "text-emerald-500 dark:text-emerald-400" : "text-muted-foreground"
+                    )} />
+                  </StateBounceIcon>
+                );
+              })()}
               View {selectedExternal?.externalName || 'External'}
             </DialogTitle>
             <DialogDescription>
@@ -22951,7 +23997,7 @@ export default function App() {
                 </div>
                 <div className="space-y-1">
                   <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                  <div className="font-medium">{selectedExternal.createdOn ? format(new Date(selectedExternal.createdOn), 'PPp') : 'N/A'}</div>
+                  <div className="font-medium">{selectedExternal.createdOn ? `${formatUtcDateTime(selectedExternal.createdOn)} UTC` : 'N/A'}</div>
                 </div>
                 <div className="space-y-1">
                   <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -22959,7 +24005,7 @@ export default function App() {
                 </div>
                 <div className="space-y-1">
                   <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified On</span>
-                  <div className="font-medium">{selectedExternal.lastModifiedOn ? format(new Date(selectedExternal.lastModifiedOn), 'PPp') : 'Never'}</div>
+                  <div className="font-medium">{selectedExternal.lastModifiedOn ? `${formatUtcDateTime(selectedExternal.lastModifiedOn)} UTC` : 'Never'}</div>
                 </div>
                 <div className="space-y-1 col-span-2">
                   <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Mapped Actions</span>
@@ -23211,16 +24257,16 @@ export default function App() {
                 {/* Header Section */}
                 <div className="flex items-center justify-between p-5 border-b bg-muted/30 shrink-0">
                   <div className="flex items-center gap-3">
-                    <div className="p-2 bg-primary/10 rounded-lg text-primary">
-                      <span
-                        key={`modal-cam-${selectedCamera?.id}-${selectedCamera?.id ? (shakingItems[selectedCamera.id] || 0) : 0}`}
-                        className={cn(
-                          "inline-flex shrink-0",
-                          selectedCamera?.id && (shakingItems[selectedCamera.id] || 0) > 0 && "animate-subtle-shake"
-                        )}
+                    <div className={cn(
+                      "p-2 rounded-lg transition-colors duration-500 ease-in-out",
+                      isCurrentlyActive ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" : "bg-primary/10 text-muted-foreground"
+                    )}>
+                      <StateBounceIcon
+                        stateKey={isCurrentlyActive ? 'active' : 'idle'}
+                        shakeKey={selectedCamera?.id ? (shakingItems[selectedCamera.id] || 0) : 0}
                       >
-                        <Camera className="h-5 w-5" />
-                      </span>
+                        <Camera className="h-5 w-5 transition-colors duration-500 ease-in-out" />
+                      </StateBounceIcon>
                     </div>
                     <div>
                       <h2 className="text-lg font-bold text-foreground flex items-center gap-2">
@@ -23481,7 +24527,7 @@ export default function App() {
                         </div>
                         <div className="space-y-1">
                           <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                          <div className="font-medium">{currentCameraDto?.createdOn ? format(new Date(currentCameraDto.createdOn), 'PPp') : 'N/A'}</div>
+                          <div className="font-medium">{currentCameraDto?.createdOn ? `${formatUtcDateTime(currentCameraDto.createdOn)} UTC` : 'N/A'}</div>
                         </div>
                         <div className="space-y-1">
                           <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -23489,7 +24535,7 @@ export default function App() {
                         </div>
                         <div className="space-y-1">
                           <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified</span>
-                          <div className="font-medium">{currentCameraDto?.lastModifiedOn ? format(new Date(currentCameraDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                          <div className="font-medium">{currentCameraDto?.lastModifiedOn ? `${formatUtcDateTime(currentCameraDto.lastModifiedOn)} UTC` : 'Never'}</div>
                         </div>
                       </div>
                   </div>
@@ -23534,10 +24580,10 @@ export default function App() {
                                     <td className="p-3">
                                       <div className="flex flex-col gap-1">
                                         <span className="font-semibold text-foreground">
-                                          {format(new Date(recording.startTime), "MMM dd, HH:mm:ss")}
+                                          {formatUtcDateTime(recording.startTime)} UTC
                                         </span>
                                         <span className="text-[10px] text-slate-500 dark:text-zinc-400">
-                                          to {format(new Date(recording.endTime), "HH:mm:ss")}
+                                          to {formatUtcClock(recording.endTime, true)} UTC
                                         </span>
                                       </div>
                                     </td>
@@ -23622,7 +24668,7 @@ export default function App() {
                                               return c;
                                             }));
                                             if (isCurrentlyPlayingThis) setPlayingRecordingPath(null);
-                                            addLogEntry("Camera Access", `Secured permanent deletion of backup clip starting at ${format(new Date(recording.startTime), "HH:mm:ss")} from ${currentCameraDto?.cameraName || selectedCamera?.name}`);
+                                            addLogEntry("Camera Access", `Secured permanent deletion of backup clip starting at ${formatUtcClock(recording.startTime, true)} UTC from ${currentCameraDto?.cameraName || selectedCamera?.name}`);
                                           }}
                                           title="Delete Backup Clip"
                                         >
@@ -23686,15 +24732,21 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <span
-                key={`modal-app-${selectedAppliance?.id}-${selectedAppliance?.id ? (shakingItems[selectedAppliance.id] || 0) : 0}`}
-                className={cn(
-                  "inline-flex shrink-0",
-                  selectedAppliance?.id && (shakingItems[selectedAppliance.id] || 0) > 0 && "animate-subtle-shake"
-                )}
-              >
-                <Power className="h-5 w-5 text-primary" />
-              </span>
+              {(() => {
+                const appStatus = devices.find(d => d.id === selectedAppliance?.id)?.status ?? selectedAppliance?.status;
+                const appActive = appStatus === 'on' || appStatus === 'active';
+                return (
+                  <StateBounceIcon
+                    stateKey={appActive ? 'active' : 'idle'}
+                    shakeKey={selectedAppliance?.id ? (shakingItems[selectedAppliance.id] || 0) : 0}
+                  >
+                    <Power className={cn(
+                      "h-5 w-5 transition-colors duration-500 ease-in-out",
+                      appActive ? "text-yellow-500" : "text-muted-foreground"
+                    )} />
+                  </StateBounceIcon>
+                );
+              })()}
               View {selectedAppliance?.name || 'Appliance'}
             </DialogTitle>
             <DialogDescription>
@@ -23754,7 +24806,7 @@ export default function App() {
                     </div>
                     <div className="space-y-1">
                       <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                      <div className="font-medium">{currentApplianceDto.createdOn ? format(new Date(currentApplianceDto.createdOn), 'PPp') : 'N/A'}</div>
+                      <div className="font-medium">{currentApplianceDto.createdOn ? `${formatUtcDateTime(currentApplianceDto.createdOn)} UTC` : 'N/A'}</div>
                     </div>
                     <div className="space-y-1">
                       <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -23762,7 +24814,7 @@ export default function App() {
                     </div>
                     <div className="space-y-1">
                       <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified</span>
-                      <div className="font-medium">{currentApplianceDto.lastModifiedOn ? format(new Date(currentApplianceDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                      <div className="font-medium">{currentApplianceDto.lastModifiedOn ? `${formatUtcDateTime(currentApplianceDto.lastModifiedOn)} UTC` : 'Never'}</div>
                     </div>
                   </>
                 )}
@@ -23862,15 +24914,21 @@ export default function App() {
               <>
                 <DialogHeader className="mb-0 pr-24 shrink-0">
                   <DialogTitle className="flex items-center gap-2 flex-wrap">
-                    <span
-                      key={`modal-util-${selectedUtility?.id}-${selectedUtility?.id ? (shakingItems[selectedUtility.id] || 0) : 0}`}
-                      className={cn(
-                        "inline-flex shrink-0",
-                        selectedUtility?.id && (shakingItems[selectedUtility.id] || 0) > 0 && "animate-subtle-shake"
-                      )}
-                    >
-                      <HeaderIcon className="h-5 w-5 text-primary" />
-                    </span>
+                    {(() => {
+                      const utilStatus = devices.find(d => d.id === selectedUtility?.id)?.status ?? selectedUtility?.status;
+                      const utilActive = utilStatus === 'on' || utilStatus === 'active';
+                      return (
+                        <StateBounceIcon
+                          stateKey={utilActive ? 'active' : 'idle'}
+                          shakeKey={selectedUtility?.id ? (shakingItems[selectedUtility.id] || 0) : 0}
+                        >
+                          <HeaderIcon className={cn(
+                            "h-5 w-5 transition-colors duration-500 ease-in-out",
+                            utilActive ? "text-emerald-500 dark:text-emerald-400" : "text-muted-foreground"
+                          )} />
+                        </StateBounceIcon>
+                      );
+                    })()}
                     <span>View {liveName}</span>
                   </DialogTitle>
                   <DialogDescription>
@@ -24050,7 +25108,7 @@ export default function App() {
                             </div>
                             <div className="space-y-1">
                               <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                              <div className="font-medium">{currentUtilityDto.createdOn ? format(new Date(currentUtilityDto.createdOn), 'PPp') : 'N/A'}</div>
+                              <div className="font-medium">{currentUtilityDto.createdOn ? `${formatUtcDateTime(currentUtilityDto.createdOn)} UTC` : 'N/A'}</div>
                             </div>
                             <div className="space-y-1">
                               <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -24058,7 +25116,7 @@ export default function App() {
                             </div>
                             <div className="space-y-1">
                               <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified</span>
-                              <div className="font-medium">{currentUtilityDto.lastModifiedOn ? format(new Date(currentUtilityDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                              <div className="font-medium">{currentUtilityDto.lastModifiedOn ? `${formatUtcDateTime(currentUtilityDto.lastModifiedOn)} UTC` : 'Never'}</div>
                             </div>
                           </>
                         )}
@@ -24113,15 +25171,22 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <span
-                key={`modal-door-${selectedDoor?.id}-${selectedDoor?.id ? (shakingItems[selectedDoor.id] || 0) : 0}`}
-                className={cn(
-                  "inline-flex shrink-0",
-                  selectedDoor?.id && (shakingItems[selectedDoor.id] || 0) > 0 && "animate-subtle-shake"
-                )}
-              >
-                <Lock className="h-5 w-5 text-primary" />
-              </span>
+              {(() => {
+                const doorStatus = devices.find(d => d.id === selectedDoor?.id)?.status ?? selectedDoor?.status;
+                const doorLocked = doorStatus === 'locked' || doorStatus === 'open-locked';
+                const doorOpen = doorStatus === 'open';
+                return (
+                  <StateBounceIcon
+                    stateKey={doorStatus || 'idle'}
+                    shakeKey={selectedDoor?.id ? (shakingItems[selectedDoor.id] || 0) : 0}
+                  >
+                    <Lock className={cn(
+                      "h-5 w-5 transition-colors duration-500 ease-in-out",
+                      doorLocked ? "text-red-500" : doorOpen ? "text-green-500" : "text-yellow-500"
+                    )} />
+                  </StateBounceIcon>
+                );
+              })()}
               View {selectedDoor?.name || 'Door'}
             </DialogTitle>
             <DialogDescription>
@@ -24192,7 +25257,7 @@ export default function App() {
                     </div>
                     <div className="space-y-1">
                       <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                      <div className="font-medium">{currentDoorDto.createdOn ? format(new Date(currentDoorDto.createdOn), 'PPp') : 'N/A'}</div>
+                      <div className="font-medium">{currentDoorDto.createdOn ? `${formatUtcDateTime(currentDoorDto.createdOn)} UTC` : 'N/A'}</div>
                     </div>
                     <div className="space-y-1">
                       <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -24200,7 +25265,7 @@ export default function App() {
                     </div>
                     <div className="space-y-1">
                       <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified</span>
-                      <div className="font-medium">{currentDoorDto.lastModifiedOn ? format(new Date(currentDoorDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                      <div className="font-medium">{currentDoorDto.lastModifiedOn ? `${formatUtcDateTime(currentDoorDto.lastModifiedOn)} UTC` : 'Never'}</div>
                     </div>
                   </>
                 )}
@@ -24251,15 +25316,21 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <span
-                key={`modal-light-${selectedLight?.id}-${selectedLight?.id ? (shakingItems[selectedLight.id] || 0) : 0}`}
-                className={cn(
-                  "inline-flex shrink-0",
-                  selectedLight?.id && (shakingItems[selectedLight.id] || 0) > 0 && "animate-subtle-shake"
-                )}
-              >
-                <Lightbulb className="h-5 w-5 text-primary" />
-              </span>
+              {(() => {
+                const lightStatus = devices.find(d => d.id === selectedLight?.id)?.status ?? selectedLight?.status;
+                const lightActive = lightStatus === 'on' || lightStatus === 'active';
+                return (
+                  <StateBounceIcon
+                    stateKey={lightActive ? 'active' : 'idle'}
+                    shakeKey={selectedLight?.id ? (shakingItems[selectedLight.id] || 0) : 0}
+                  >
+                    <Lightbulb className={cn(
+                      "h-5 w-5 transition-colors duration-500 ease-in-out",
+                      lightActive ? "text-yellow-500" : "text-muted-foreground"
+                    )} />
+                  </StateBounceIcon>
+                );
+              })()}
               View {selectedLight?.name || 'Light'}
             </DialogTitle>
             <DialogDescription>
@@ -24319,7 +25390,7 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                        <div className="font-medium">{currentLightDto.createdOn ? format(new Date(currentLightDto.createdOn), 'PPp') : 'N/A'}</div>
+                        <div className="font-medium">{currentLightDto.createdOn ? `${formatUtcDateTime(currentLightDto.createdOn)} UTC` : 'N/A'}</div>
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -24327,7 +25398,7 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified</span>
-                        <div className="font-medium">{currentLightDto.lastModifiedOn ? format(new Date(currentLightDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                        <div className="font-medium">{currentLightDto.lastModifiedOn ? `${formatUtcDateTime(currentLightDto.lastModifiedOn)} UTC` : 'Never'}</div>
                       </div>
                     </>
                   )}
@@ -24393,15 +25464,22 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <span
-                key={`modal-sec-${viewingSection?.id}-${viewingSection?.id ? (shakingItems[`section-${viewingSection.id}`] || 0) : 0}`}
-                className={cn(
-                  "inline-flex shrink-0",
-                  viewingSection?.id && (shakingItems[`section-${viewingSection.id}`] || 0) > 0 && "animate-subtle-shake"
-                )}
-              >
-                <LayoutGrid className="h-5 w-5 text-primary" />
-              </span>
+              {(() => {
+                const secActive = viewingSection
+                  ? getSectionDirectDevices(viewingSection, devices).some(d => d.status === 'on' || d.status === 'active' || d.status === 'unlocked' || d.status === 'open')
+                  : false;
+                return (
+                  <StateBounceIcon
+                    stateKey={secActive ? 'active' : 'idle'}
+                    shakeKey={viewingSection?.id ? (shakingItems[`section-${viewingSection.id}`] || 0) : 0}
+                  >
+                    <LayoutGrid className={cn(
+                      "h-5 w-5 transition-colors duration-500 ease-in-out",
+                      secActive ? "text-emerald-600 dark:text-emerald-400" : "text-primary"
+                    )} />
+                  </StateBounceIcon>
+                );
+              })()}
               View {viewingSection?.name || 'Section'}
             </DialogTitle>
             <DialogDescription>
@@ -24441,7 +25519,8 @@ export default function App() {
                             const dateVal = getProp(currentSectionDto, 'createdOn');
                             if (!dateVal) return 'N/A';
                             try {
-                              return format(new Date(dateVal), 'PPp');
+                              const formatted = formatUtcDateTime(dateVal);
+                              return formatted ? `${formatted} UTC` : 'N/A';
                             } catch {
                               return 'N/A';
                             }
@@ -24459,7 +25538,8 @@ export default function App() {
                             const dateVal = getProp(currentSectionDto, 'lastModifiedOn') || getProp(currentSectionDto, 'lastModifiedTime');
                             if (!dateVal) return 'Never';
                             try {
-                              return format(new Date(dateVal), 'PPp');
+                              const formatted = formatUtcDateTime(dateVal);
+                              return formatted ? `${formatted} UTC` : 'Never';
                             } catch {
                               return 'Never';
                             }
@@ -24512,15 +25592,22 @@ export default function App() {
           </div>
           <DialogHeader className="mb-0 pr-24 shrink-0">
             <DialogTitle className="flex items-center gap-2">
-              <span
-                key={`modal-win-${selectedWindow?.id}-${selectedWindow?.id ? (shakingItems[selectedWindow.id] || 0) : 0}`}
-                className={cn(
-                  "inline-flex shrink-0",
-                  selectedWindow?.id && (shakingItems[selectedWindow.id] || 0) > 0 && "animate-subtle-shake"
-                )}
-              >
-                <WindowIcon className="h-5 w-5 text-primary" />
-              </span>
+              {(() => {
+                const winStatus = devices.find(d => d.id === selectedWindow?.id)?.status ?? selectedWindow?.status;
+                const winLocked = winStatus === 'locked' || winStatus === 'open-locked';
+                const winOpen = winStatus === 'open';
+                return (
+                  <StateBounceIcon
+                    stateKey={winStatus || 'idle'}
+                    shakeKey={selectedWindow?.id ? (shakingItems[selectedWindow.id] || 0) : 0}
+                  >
+                    <WindowIcon className={cn(
+                      "h-5 w-5 transition-colors duration-500 ease-in-out",
+                      winLocked ? "text-red-500" : winOpen ? "text-green-500" : "text-muted-foreground"
+                    )} />
+                  </StateBounceIcon>
+                );
+              })()}
               View {selectedWindow?.name || 'Window'}
             </DialogTitle>
             <DialogDescription>
@@ -24589,7 +25676,7 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Created On</span>
-                        <div className="font-medium">{currentWindowDto.createdOn ? format(new Date(currentWindowDto.createdOn), 'PPp') : 'N/A'}</div>
+                        <div className="font-medium">{currentWindowDto.createdOn ? `${formatUtcDateTime(currentWindowDto.createdOn)} UTC` : 'N/A'}</div>
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified By</span>
@@ -24597,7 +25684,7 @@ export default function App() {
                       </div>
                       <div className="space-y-1">
                         <span className="text-xs text-slate-500 dark:text-zinc-400 uppercase font-semibold">Last Modified</span>
-                        <div className="font-medium">{currentWindowDto.lastModifiedOn ? format(new Date(currentWindowDto.lastModifiedOn), 'PPp') : 'Never'}</div>
+                        <div className="font-medium">{currentWindowDto.lastModifiedOn ? `${formatUtcDateTime(currentWindowDto.lastModifiedOn)} UTC` : 'Never'}</div>
                       </div>
                     </>
                   )}
@@ -24662,15 +25749,21 @@ export default function App() {
           <DialogHeader className="mb-0 pr-40">
             <div className="space-y-1">
               <DialogTitle className="text-xl font-bold tracking-tight leading-tight flex items-center gap-2 text-foreground">
-                <span
-                  key={`modal-act-${selectedAction?.id}-${selectedAction?.id ? (shakingItems[`action-${selectedAction.id}`] || 0) : 0}`}
-                  className={cn(
-                    "inline-flex shrink-0",
-                    selectedAction?.id && (shakingItems[`action-${selectedAction.id}`] || 0) > 0 && "animate-subtle-shake"
-                  )}
-                >
-                  <Play className="h-6 w-6 text-primary shrink-0" />
-                </span>
+                {(() => {
+                  const liveAct = selectedAction ? (actions.find(a => a.id === selectedAction.id) || selectedAction) : null;
+                  const actActive = Boolean(liveAct?.actionActive);
+                  return (
+                    <StateBounceIcon
+                      stateKey={actActive ? 'active' : 'idle'}
+                      shakeKey={selectedAction?.id ? (shakingItems[`action-${selectedAction.id}`] || 0) : 0}
+                    >
+                      <Play className={cn(
+                        "h-6 w-6 shrink-0 transition-colors duration-500 ease-in-out",
+                        actActive ? "text-emerald-500 dark:text-emerald-400" : "text-muted-foreground"
+                      )} />
+                    </StateBounceIcon>
+                  );
+                })()}
                 {selectedAction?.actionName}
               </DialogTitle>
               <DialogDescription className="text-muted-foreground font-medium flex items-center gap-2 flex-wrap leading-none mt-1">
@@ -24854,7 +25947,7 @@ export default function App() {
                   <div className="text-xs text-muted-foreground ml-auto">
                     {(() => {
                       const cOn = getProp(selectedAction, 'createdOn') || getProp(selectedAction, 'createdDate') || getProp(selectedAction, 'createdTime') || getProp(selectedAction, 'createdAt');
-                      return cOn ? format(new Date(cOn), 'PP') : 'N/A';
+                      return cOn ? `${formatUtcDate(cOn)} UTC` : 'N/A';
                     })()}
                   </div>
                 </div>
@@ -24871,7 +25964,7 @@ export default function App() {
                   <div className="text-xs text-muted-foreground ml-auto">
                     {(() => {
                       const mOn = getProp(selectedAction, 'lastModifiedOn') || getProp(selectedAction, 'lastModifiedTime') || getProp(selectedAction, 'lastModifiedDate') || getProp(selectedAction, 'updatedAt');
-                      return mOn ? format(new Date(mOn), 'PP') : 'N/A';
+                      return mOn ? `${formatUtcDate(mOn)} UTC` : 'N/A';
                     })()}
                   </div>
                 </div>
@@ -25750,22 +26843,27 @@ export default function App() {
                               {(() => {
                                 const timeStr = lastMsg?.sentAt || chat.createdAt;
                                 if (!timeStr) return '';
-                                const date = new Date(timeStr);
-                                if (isNaN(date.getTime())) return '';
-                                const diffMs = Date.now() - date.getTime();
+                                const ms = parseUtcTimestamp(timeStr);
+                                if (Number.isNaN(ms)) return '';
+                                const diffMs = Date.now() - ms;
                                 if (diffMs > 24 * 60 * 60 * 1000) {
-                                  return date.getFullYear() === new Date().getFullYear()
-                                    ? format(date, 'MMM d')
-                                    : format(date, 'MMM d, yyyy');
+                                  const d = new Date(ms);
+                                  const sameYear = d.getUTCFullYear() === new Date().getUTCFullYear();
+                                  return d.toLocaleDateString(undefined, {
+                                    month: 'short',
+                                    day: 'numeric',
+                                    ...(sameYear ? {} : { year: 'numeric' }),
+                                    timeZone: 'UTC',
+                                  });
                                 }
-                                return format(date, 'HH:mm');
+                                return formatUtcClock(ms);
                               })()}
                             </span>
                           </div>
                           <div className="flex items-center justify-between gap-1">
                             <div className="flex items-center gap-1 min-w-0 w-full">
                               {isTypingInChat ? (
-                                <p className="text-[14px] text-[#25d366] font-semibold truncate leading-relaxed animate-pulse">
+                                <p className="text-[14px] text-emerald-600 dark:text-[#25d366] font-semibold truncate leading-relaxed animate-pulse">
                                   {typers[0].name} {typers[0].action?.toLowerCase() === 'recording voice message' ? 'recording voice message...' : 'typing...'}
                                 </p>
                               ) : (
@@ -26735,7 +27833,7 @@ export default function App() {
                                               
                                               <div className="flex items-center justify-end gap-1 mt-1 shrink-0 select-none whitespace-nowrap">
                                                 <span className="text-[10px] text-[#667781] dark:text-zinc-400 font-medium uppercase tracking-tighter whitespace-nowrap shrink-0">
-                                                  {format(new Date(msg.sentAt), 'HH:mm')}
+                                                  {formatUtcClock(msg.sentAt)}
                                                 </span>
                                                 {isMe && (() => {
                                                   if ((msg as any).status === 'failed') {
@@ -26807,14 +27905,14 @@ export default function App() {
                                       animate={{ opacity: 1, y: 0, scale: 1 }}
                                       className="flex w-full mb-1 justify-start"
                                     >
-                                      <div className="bg-white rounded-xl rounded-tl-none mr-12 p-3 shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] max-w-[80%] flex flex-col">
+                                      <div className="bg-white dark:bg-[#202c33] text-[#111b21] dark:text-[#e9edef] border border-slate-200/60 dark:border-zinc-700/60 rounded-xl rounded-tl-none mr-12 p-3 shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] max-w-[80%] flex flex-col transition-colors duration-200">
                                         <span className="text-xs font-bold text-primary mb-1">{typer.name}</span>
-                                        <div className="flex items-center gap-1.5 text-emerald-600 font-bold text-sm">
+                                        <div className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-bold text-sm">
                                           <span>{isRecording ? "recording" : "typing"}</span>
                                           <span className="flex gap-0.5 items-end h-3 pl-1">
-                                            <span className="h-1.5 w-1.5 bg-emerald-500 rounded-full animate-bounce [animation-delay:-0.3s]" />
-                                            <span className="h-1.5 w-1.5 bg-emerald-500 rounded-full animate-bounce [animation-delay:-0.15s]" />
-                                            <span className="h-1.5 w-1.5 bg-emerald-500 rounded-full animate-bounce" />
+                                            <span className="h-1.5 w-1.5 bg-emerald-500 dark:bg-emerald-400 rounded-full animate-bounce [animation-delay:-0.3s]" />
+                                            <span className="h-1.5 w-1.5 bg-emerald-500 dark:bg-emerald-400 rounded-full animate-bounce [animation-delay:-0.15s]" />
+                                            <span className="h-1.5 w-1.5 bg-emerald-500 dark:bg-emerald-400 rounded-full animate-bounce" />
                                           </span>
                                         </div>
                                       </div>
@@ -26981,17 +28079,19 @@ export default function App() {
                                 <span>Reply</span> <Reply className="h-4.5 w-4.5 opacity-70 text-slate-500" />
                               </button>
                               
-                              <button 
-                                className="flex items-center justify-between p-3.5 border-b border-slate-100 hover:bg-slate-50 transition-colors text-sm font-semibold text-slate-800" 
-                                onClick={(e) => { 
-                                  e.stopPropagation(); 
-                                  setForwardingMessage(msg);
-                                  setIsForwardModalOpen(true);
-                                  setSelectedMessageId(null); 
-                                }}
-                              >
-                                <span>Forward</span> <Forward className="h-4.5 w-4.5 opacity-70 text-slate-500" />
-                              </button>
+                              {!hasMessageMediaOrDocument(msg) && (
+                                <button 
+                                  className="flex items-center justify-between p-3.5 border-b border-slate-100 hover:bg-slate-50 transition-colors text-sm font-semibold text-slate-800" 
+                                  onClick={(e) => { 
+                                    e.stopPropagation(); 
+                                    setForwardingMessage(msg);
+                                    setIsForwardModalOpen(true);
+                                    setSelectedMessageId(null); 
+                                  }}
+                                >
+                                  <span>Forward</span> <Forward className="h-4.5 w-4.5 opacity-70 text-slate-500" />
+                                </button>
+                              )}
                               
                               <button 
                                 className="flex items-center justify-between p-3.5 border-b border-slate-100 hover:bg-slate-50 transition-colors text-sm font-semibold text-slate-800" 
@@ -27872,7 +28972,7 @@ export default function App() {
         </DialogContent>
       </Dialog>
 
-      <GlobalRemoteAudioFeeds remoteStreams={remoteStreams} />
+      <GlobalRemoteAudioFeeds remoteStreams={remoteStreams} speakerEnabled={isCallSpeakerEnabled} />
 
       {/* Call Dialog (WhatsApp style overlay) */}
       <Dialog 
@@ -28051,7 +29151,7 @@ export default function App() {
                         {activeCall.type === CallType.Video && (
                           <div className="bg-slate-800/80 backdrop-blur-md border border-slate-700 px-4 py-1.5 rounded-full flex items-center gap-2 text-xs font-semibold text-emerald-400 shadow-sm">
                             <Video className="h-3.5 w-3.5 animate-pulse" />
-                            <span>Camera requested</span>
+                            <span>{`${chatDisplayName} is requesting a video call`}</span>
                           </div>
                         )}
                       </div>
@@ -28175,8 +29275,40 @@ export default function App() {
                             );
                           })}
                         </div>
+                      ) : !isGroupCall ? (
+                        /* Single 1-on-1 Audio Call View: show only the other person's avatar and name */
+                        (() => {
+                          const targetParticipant = displayParticipants[0];
+                          const targetName = targetParticipant?.fullName || chatDisplayName || "User";
+                          const targetImage = targetParticipant?.profileImage || chatDisplayImage || null;
+                          const targetInitial = (callChat ? getChatDisplayInitial(callChat) : targetName?.[0]) || "U";
+                          const targetStream = targetParticipant ? (remoteStreams[targetParticipant.personId] || null) : null;
+                          const targetMuted = targetParticipant?.isMuted ?? false;
+
+                          return (
+                            <div className="flex flex-col items-center justify-center gap-6 py-4">
+                              <div className="relative">
+                                <div className="absolute inset-0 bg-emerald-500 rounded-full animate-pulse opacity-20" style={{ animation: 'callripple 2.4s infinite' }} />
+                                <div className="absolute inset-0 bg-emerald-500 rounded-full animate-pulse opacity-10" style={{ animation: 'callripple 2.4s infinite 0.9s' }} />
+                                <div className="h-36 w-36 rounded-full bg-slate-800 border-4 border-emerald-500/40 overflow-hidden shadow-2xl relative z-10 flex items-center justify-center text-4xl font-bold text-slate-200">
+                                  {targetImage ? (
+                                    <AuthImg src={getFullImageUrl(targetImage)} alt={targetName} className="h-full w-full object-cover" />
+                                  ) : (
+                                    <span>{targetInitial}</span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="flex flex-col items-center gap-2 min-w-[160px]">
+                                <span className="text-lg font-bold text-white tracking-tight truncate max-w-[260px]">
+                                  {targetName}
+                                </span>
+                                <RemoteCallSoundwave isMuted={targetMuted} stream={targetStream} />
+                              </div>
+                            </div>
+                          );
+                        })()
                       ) : (
-                        /* Audio Call Grid */
+                        /* Group Audio Call Grid */
                         <div className="w-full flex flex-col items-center justify-start gap-4 py-2 overflow-y-auto custom-scrollbar max-h-[380px]">
                           <div className="flex flex-wrap justify-center gap-4 items-center w-full px-2">
                             {/* Local participant card */}
@@ -28192,7 +29324,7 @@ export default function App() {
                                 )}
                               </div>
                               <span className="text-xs font-bold text-white">You</span>
-                              <LocalCallSoundwave isMuted={isCallMuted} />
+                              <LocalCallSoundwave isMuted={isCallMuted} stream={localMediaStream} />
                             </div>
 
                             {/* Remote participants cards with status badges */}
@@ -28217,15 +29349,15 @@ export default function App() {
                                   <span className="text-xs font-bold text-white truncate max-w-[100px]">{p.fullName || "User"}</span>
                                   
                                   {isConnected ? (
-                                    <RemoteCallSoundwave isMuted={p.isMuted} />
-                                  ) : isGroupCall ? (
+                                    <RemoteCallSoundwave isMuted={p.isMuted} stream={remoteStreams[p.personId] || null} />
+                                  ) : (
                                     <span className={cn(
                                       "text-[10px] font-bold px-2 py-0.5 rounded-full border border-white/5",
                                       isDeclined ? "bg-rose-500/20 text-rose-400" : isLeft ? "bg-slate-800 text-slate-400" : "bg-amber-500/20 text-amber-400 animate-pulse"
                                     )}>
                                       {isDeclined ? "Declined" : isLeft ? "Left" : "Ringing..."}
                                     </span>
-                                  ) : null}
+                                  )}
                                 </div>
                               );
                             })}
@@ -28292,28 +29424,29 @@ export default function App() {
                       </Button>
                     )}
 
-                    {/* Screen Sharing Toggle */}
-                    <Button
-                      variant="outline"
-                      size="icon"
-                      onClick={handleToggleCallScreenShare}
-                      className={cn(
-                        "h-12 w-12 rounded-full border-none shadow-md backdrop-blur-md transition-all",
-                        isCallScreenSharing 
-                          ? "bg-emerald-500 text-white hover:bg-emerald-600" 
-                          : "bg-slate-800 text-white hover:bg-slate-700/80"
-                      )}
-                      title={isCallScreenSharing ? "Stop Screen Share" : "Share Screen"}
-                    >
-                      <LayoutGrid className="h-5 w-5" />
-                    </Button>
+                    {/* Screen Sharing Toggle (Video calls only) */}
+                    {activeCall.type === CallType.Video && (
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        onClick={handleToggleCallScreenShare}
+                        className={cn(
+                          "h-12 w-12 rounded-full border-none shadow-md backdrop-blur-md transition-all",
+                          isCallScreenSharing 
+                            ? "bg-emerald-500 dark:bg-emerald-500 text-white hover:bg-emerald-600 dark:hover:bg-emerald-600" 
+                            : "bg-slate-800 dark:bg-slate-800 text-white hover:bg-slate-700/80 dark:hover:bg-slate-700/80"
+                        )}
+                        title={isCallScreenSharing ? "Stop Screen Share" : "Share Screen"}
+                      >
+                        <LayoutGrid className="h-5 w-5" />
+                      </Button>
+                    )}
 
                     {/* Red Call termination button */}
                     <Button
-                      variant="outline"
                       size="icon"
                       onClick={handleTerminateCall}
-                      className="h-14 w-14 rounded-full border-none bg-rose-600 hover:bg-rose-700 text-white shadow-lg flex items-center justify-center transition-all hover:scale-105"
+                      className="h-14 w-14 rounded-full border-none bg-red-600 dark:bg-red-600 hover:bg-red-700 dark:hover:bg-red-700 text-white shadow-lg flex items-center justify-center transition-all hover:scale-105"
                       title="End Call"
                     >
                       <Phone className="h-6 w-6 fill-current text-white rotate-[135deg]" />
@@ -28327,7 +29460,7 @@ export default function App() {
                       {/* Accept Button */}
                       <Button
                         onClick={() => handleAcceptCall(activeCall.id, activeCall.chatId)}
-                        className="h-14 w-14 rounded-full bg-emerald-500 hover:bg-emerald-600 text-white border-none shadow-lg flex items-center justify-center transition-all hover:scale-105"
+                        className="h-14 w-14 rounded-full bg-emerald-500 dark:bg-emerald-500 hover:bg-emerald-600 dark:hover:bg-emerald-600 text-white border-none shadow-lg flex items-center justify-center transition-all hover:scale-105"
                         title="Accept Call"
                       >
                         <Phone className="h-6 w-6 fill-current text-white" />
@@ -28336,7 +29469,7 @@ export default function App() {
                       {/* Reject Button */}
                       <Button
                         onClick={() => handleRejectCall(activeCall.id, activeCall.chatId)}
-                        className="h-14 w-14 rounded-full bg-rose-600 hover:bg-rose-700 text-white border-none shadow-lg flex items-center justify-center transition-all hover:scale-105"
+                        className="h-14 w-14 rounded-full bg-red-600 dark:bg-red-600 hover:bg-red-700 dark:hover:bg-red-700 text-white border-none shadow-lg flex items-center justify-center transition-all hover:scale-105"
                         title="Decline Call"
                       >
                         <Phone className="h-6 w-6 fill-current text-white rotate-[135deg]" />
@@ -28346,7 +29479,7 @@ export default function App() {
                     /* Outgoing Call Options */
                     <Button
                       onClick={handleTerminateCall}
-                      className="h-14 w-14 rounded-full bg-rose-600 hover:bg-rose-700 text-white border-none shadow-lg flex items-center justify-center transition-all hover:scale-105"
+                      className="h-14 w-14 rounded-full bg-red-600 dark:bg-red-600 hover:bg-red-700 dark:hover:bg-red-700 text-white border-none shadow-lg flex items-center justify-center transition-all hover:scale-105"
                       title="End Call"
                     >
                       <Phone className="h-6 w-6 fill-current text-white rotate-[135deg]" />
@@ -29835,6 +30968,7 @@ export default function App() {
             const messageContent = popup.content || popup.text || (popup.audioUrl ? '🎤 Voice Message' : (popup.attachments && popup.attachments.length > 0) ? '📎 Attachment' : 'New Message');
             const isTooLong = messageContent.length > 60;
             const displayMsg = isTooLong ? messageContent.substring(0, 57) + '...' : messageContent;
+            const popupTimeAgo = formatRelativeTime(popup.sentAt || (popup as any).createdAt || liveTimestamp);
 
             return (
               <motion.div
@@ -29853,7 +30987,7 @@ export default function App() {
                   scale: 0.95,
                   transition: { duration: 0.2, ease: "easeOut" }
                 }}
-                className="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-full shadow-xl p-3 pl-3 pr-6 w-full pointer-events-auto border-2 border-slate-300 dark:border-zinc-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/90 transition-colors flex gap-3.5 items-center text-slate-900 dark:text-zinc-100"
+                className="bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md rounded-full shadow-xl p-3 pl-3 pr-5 w-full pointer-events-auto border-2 border-slate-300 dark:border-zinc-700 cursor-pointer hover:bg-slate-50 dark:hover:bg-zinc-800/90 transition-colors flex gap-3.5 items-center text-slate-900 dark:text-zinc-100"
                 onClick={() => {
                   setActiveChatId(popup.chatId);
                   setIsChatModalOpen(true);
@@ -29872,7 +31006,14 @@ export default function App() {
                   )}
                 </div>
                 <div className="flex-1 min-w-0 text-left flex flex-col justify-center">
-                  <p className="text-sm font-bold text-slate-800 dark:text-zinc-100 truncate leading-tight">{displayName}</p>
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <p className="text-sm font-bold text-slate-800 dark:text-zinc-100 truncate leading-tight">{displayName}</p>
+                    {popupTimeAgo && (
+                      <span className="text-[10px] font-medium text-slate-400 dark:text-zinc-500 shrink-0 tabular-nums whitespace-nowrap">
+                        {popupTimeAgo}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-500 dark:text-zinc-400 font-normal truncate leading-tight mt-0.5">
                     {isGroup ? `${popup.senderName}: ${displayMsg}` : displayMsg}
                   </p>
@@ -29891,6 +31032,417 @@ export default function App() {
           allUsers={allUsers}
           personIdNames={appNamesDetailList?.personIdNames || []}
         />
+
+        <AnimatePresence>
+          {isNotificationTrayOpen && (
+            <motion.div
+              key="notification-tray-panel"
+              initial={{ opacity: 0, y: 12, scale: 0.96 }}
+              animate={{
+                opacity: 1,
+                y: 0,
+                scale: 1,
+                transition: { type: "spring", stiffness: 380, damping: 28 }
+              }}
+              exit={{
+                opacity: 0,
+                y: 12,
+                scale: 0.96,
+                transition: { duration: 0.16, ease: "easeOut" }
+              }}
+              role="region"
+              aria-label="Most recent notification"
+              className="pointer-events-auto w-full rounded-2xl border border-slate-200 dark:border-zinc-700/90 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/80 dark:border-zinc-800">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Bell className="h-4 w-4 text-slate-600 dark:text-zinc-300 shrink-0" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-zinc-200 truncate">
+                    Latest Notification
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsNotificationTrayOpen(false)}
+                  aria-label="Close notification tray"
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-500 dark:hover:text-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              <div className="p-4">
+                {!lastTrayNotification ? (
+                  <div className="flex flex-col items-center justify-center py-6 text-center gap-2">
+                    <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-400 dark:text-zinc-500">
+                      <Bell className="h-5 w-5" />
+                    </div>
+                    <p className="text-sm font-medium text-slate-700 dark:text-zinc-300">No recent notifications</p>
+                    <p className="text-xs text-slate-500 dark:text-zinc-500">
+                      Alerts for chats, calls, devices, and facilities will appear here.
+                    </p>
+                  </div>
+                ) : lastTrayNotification.kind === 'message' ? (() => {
+                  const popup = lastTrayNotification.message;
+                  const sender = (allUsers || []).find(u => u.id === popup.senderPersonId);
+                  const chat = (chats || []).find(c => c.id === popup.chatId);
+                  const isGroup = chat?.isGroup || false;
+                  const displayProfileImg = isGroup
+                    ? (chat?.imageUrl || popup.senderProfileImage || sender?.getPersonDetailsDto?.imageUrl)
+                    : (popup.senderProfileImage || sender?.getPersonDetailsDto?.imageUrl);
+                  const displayName = isGroup
+                    ? (chat?.name || "Group Chat")
+                    : (popup.senderName || (sender?.getPersonDetailsDto ? `${sender.getPersonDetailsDto.firstName || ''} ${sender.getPersonDetailsDto.lastName || ''}`.trim() : (sender ? `User ${sender.id}` : "Unknown")));
+                  const displayInitial = displayName ? displayName.charAt(0).toUpperCase() : 'U';
+                  const fullMessageText = popup.content || popup.text || (popup.audioUrl ? '🎤 Voice Message' : (popup.attachments && popup.attachments.length > 0) ? '📎 Attachment' : 'New Message');
+                  const timeAgo = formatRelativeTime(popup.sentAt || (popup as any).createdAt || lastTrayNotification.receivedAtMs);
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-3">
+                        <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-zinc-800 flex items-center justify-center border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 font-bold shrink-0 overflow-hidden">
+                          {displayProfileImg ? (
+                            <AuthImg
+                              src={getFullImageUrl(displayProfileImg)}
+                              alt={displayName}
+                              className="h-full w-full object-cover rounded-full"
+                              referrerPolicy="no-referrer"
+                            />
+                          ) : (
+                            <span className="text-sm font-semibold">{displayInitial}</span>
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">{displayName}</p>
+                            {timeAgo && (
+                              <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
+                                {timeAgo}
+                              </span>
+                            )}
+                          </div>
+                          {isGroup && popup.senderName && (
+                            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 truncate">
+                              {popup.senderName}
+                            </p>
+                          )}
+                          <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1 break-words whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">
+                            {fullMessageText}
+                          </p>
+                        </div>
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="w-full h-9 text-xs gap-1.5"
+                        onClick={() => {
+                          setActiveChatId(popup.chatId);
+                          setIsChatModalOpen(true);
+                          setIsNotificationTrayOpen(false);
+                        }}
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        Open Chat
+                      </Button>
+                    </div>
+                  );
+                })() : lastTrayNotification.kind === 'device' ? (() => {
+                  const baseSession = lastTrayNotification.session;
+                  const liveSession =
+                    pendingDeviceVerifications.find(v => v.sessionId === baseSession.sessionId) ||
+                    deviceSessions.find(s => s.sessionId === baseSession.sessionId) ||
+                    baseSession;
+                  const isPendingAction = Boolean(!liveSession.isTrusted && !liveSession.isRevoked);
+                  const deviceTitle =
+                    liveSession.deviceName ||
+                    liveSession.deviceModel ||
+                    `${liveSession.browserName || 'Browser'} on ${liveSession.operatingSystem || 'Device'}`;
+                  const browserText = [liveSession.browserName, liveSession.browserVersion].filter(Boolean).join(' ');
+                  const matchedUser = (allUsers || []).find(
+                    u => u.id === liveSession.personId || Number((u as any).personId) === liveSession.personId || u.getUserDto?.personId === liveSession.personId
+                  );
+                  const personName = matchedUser
+                    ? (`${matchedUser.getPersonDetailsDto?.firstName || ''} ${matchedUser.getPersonDetailsDto?.lastName || ''}`.trim() || matchedUser.getUserDto?.userName || `User #${liveSession.personId}`)
+                    : (appNamesDetailList?.personIdNames || []).find(p => p.id === liveSession.personId)?.name;
+                  const timeAgo = formatRelativeTime(liveSession.lastSeen || liveSession.createdAt || lastTrayNotification.receivedAtMs);
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 shrink-0">
+                          <ShieldAlert className="h-4 w-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
+                              High Priority
+                            </span>
+                            {timeAgo && (
+                              <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
+                                {timeAgo}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100 leading-tight truncate">
+                            New Sign-In Detected
+                          </p>
+                          {personName && (
+                            <p className="text-xs text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                              {personName}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-1.5 text-xs">
+                        <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+                          <DeviceTypeIcon
+                            deviceType={liveSession.deviceType}
+                            className="h-4 w-4 text-slate-600 dark:text-zinc-300 shrink-0"
+                          />
+                          <span className="truncate">{deviceTitle}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600 dark:text-zinc-400">
+                          {liveSession.deviceType && <span>{liveSession.deviceType}</span>}
+                          {browserText && <span>· {browserText}</span>}
+                          {liveSession.operatingSystem && <span>· {liveSession.operatingSystem}</span>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400 pt-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            {liveSession.isTrusted && !liveSession.isRevoked ? (
+                              <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                            ) : liveSession.isRevoked ? (
+                              <Ban className="h-3 w-3 text-red-600 dark:text-red-400" />
+                            ) : (
+                              <ShieldAlert className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                            )}
+                            {liveSession.isTrusted && !liveSession.isRevoked ? 'Trusted' : liveSession.isRevoked ? 'Revoked' : 'Unverified'}
+                          </span>
+                          {(liveSession.ipAddress || liveSession.countryCode) && (
+                            <span className="inline-flex items-center gap-1 font-mono">
+                              <Globe className="h-3 w-3" />
+                              {[liveSession.ipAddress, liveSession.countryCode].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {isPendingAction && (
+                        <div className="grid grid-cols-2 gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={Boolean(trayDeviceActionBusy)}
+                            onClick={async () => {
+                              setTrayDeviceActionBusy('accept');
+                              try {
+                                const ok = await handleAcceptDeviceSession(liveSession.sessionId);
+                                if (ok) dismissPendingVerification(liveSession.sessionId);
+                              } finally {
+                                setTrayDeviceActionBusy(null);
+                              }
+                            }}
+                            className="h-9 gap-1.5 text-xs bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-800 dark:hover:text-emerald-300"
+                          >
+                            {trayDeviceActionBusy === 'accept' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <ShieldCheck className="h-3.5 w-3.5" />
+                            )}
+                            Trust Device
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={Boolean(trayDeviceActionBusy)}
+                            onClick={async () => {
+                              setTrayDeviceActionBusy('revoke');
+                              try {
+                                const ok = await handleRevokeDeviceSession(liveSession.sessionId);
+                                if (ok) dismissPendingVerification(liveSession.sessionId);
+                              } finally {
+                                setTrayDeviceActionBusy(null);
+                              }
+                            }}
+                            className="h-9 gap-1.5 text-xs bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300"
+                          >
+                            {trayDeviceActionBusy === 'revoke' ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Ban className="h-3.5 w-3.5" />
+                            )}
+                            Revoke Device
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })() : lastTrayNotification.kind === 'call' ? (() => {
+                  const callNotif = lastTrayNotification;
+                  const timeAgo = formatRelativeTime(callNotif.timestampUtc || callNotif.receivedAtMs);
+                  const isVideo = callNotif.callType === CallType.Video;
+                  const isMissedOrError = callNotif.level === 'error' || callNotif.level === 'warning';
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-3">
+                        <div className={cn(
+                          "flex h-10 w-10 items-center justify-center rounded-xl border shrink-0",
+                          isMissedOrError
+                            ? "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
+                            : "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400"
+                        )}>
+                          {isVideo ? <Video className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 truncate">
+                              {isVideo ? 'Video Call' : 'Voice Call'}
+                            </span>
+                            {timeAgo && (
+                              <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
+                                {timeAgo}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">
+                            {callNotif.statusLabel}
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-zinc-300 truncate mt-0.5">
+                            {callNotif.chatName}
+                          </p>
+                          {callNotif.description && (
+                            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 break-words">
+                              {callNotif.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {callNotif.chatId && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full h-9 text-xs gap-1.5"
+                          onClick={() => {
+                            setActiveChatId(callNotif.chatId!);
+                            setIsChatModalOpen(true);
+                            setIsNotificationTrayOpen(false);
+                          }}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5" />
+                          Open Chat
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })() : (() => {
+                  const facNotif = lastTrayNotification;
+                  const timeAgo = formatRelativeTime(facNotif.timestampUtc || facNotif.receivedAtMs);
+                  const catLower = facNotif.category.toLowerCase();
+                  const FacIcon =
+                    catLower === 'room' ? Sofa :
+                    catLower === 'section' ? LayoutGrid :
+                    catLower === 'appliance' ? Power :
+                    catLower === 'light' ? Lightbulb :
+                    catLower === 'window' ? WindowIcon :
+                    catLower === 'utility' ? Zap :
+                    catLower === 'external' ? Radio :
+                    catLower === 'door' ? Lock :
+                    catLower === 'camera' ? Camera :
+                    catLower === 'action' ? Play :
+                    catLower === 'hardware' ? Cpu :
+                    catLower === 'contacts' ? Contact :
+                    catLower === 'users' ? Users :
+                    catLower === 'settings' ? Settings :
+                    Bell;
+                  const toneClasses =
+                    facNotif.level === 'error'
+                      ? "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
+                      : facNotif.level === 'warning'
+                      ? "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400"
+                      : facNotif.level === 'success'
+                      ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400"
+                      : "border-slate-300 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-200";
+
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex items-start gap-3">
+                        <div className={cn("flex h-10 w-10 items-center justify-center rounded-xl border shrink-0", toneClasses)}>
+                          <FacIcon className="h-4 w-4" />
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 truncate">
+                              {facNotif.category}
+                            </span>
+                            {timeAgo && (
+                              <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
+                                {timeAgo}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 break-words leading-snug">
+                            {facNotif.title}
+                          </p>
+                          {facNotif.description && (
+                            <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1 break-words whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
+                              {facNotif.description}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      {facNotif.targetView && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="w-full h-9 text-xs gap-1.5"
+                          onClick={() => {
+                            setActiveView(facNotif.targetView!);
+                            setIsNotificationTrayOpen(false);
+                          }}
+                        >
+                          <FacIcon className="h-3.5 w-3.5" />
+                          View {facNotif.category}
+                        </Button>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {isLoggedIn && (
+          <button
+            type="button"
+            onClick={() => {
+              setIsNotificationTrayOpen(prev => {
+                const next = !prev;
+                if (next) setHasUnreadTrayNotification(false);
+                return next;
+              });
+            }}
+            aria-label={isNotificationTrayOpen ? "Hide latest notification" : "Show latest notification"}
+            aria-expanded={isNotificationTrayOpen}
+            title="Latest notification"
+            className="pointer-events-auto relative h-11 w-11 rounded-full border border-slate-300 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-slate-700 dark:text-zinc-200 shadow-xl hover:bg-slate-50 dark:hover:bg-zinc-800 hover:scale-105 active:scale-95 transition-all flex items-center justify-center cursor-pointer"
+          >
+            <Bell className="h-5 w-5" />
+            {pendingDeviceVerifications.length > 0 ? (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
+                {pendingDeviceVerifications.length}
+              </span>
+            ) : hasUnreadTrayNotification ? (
+              <span className="absolute top-1 right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-900" />
+            ) : null}
+          </button>
+        )}
       </div>
 
       {activeCall && !isCallModalOpen && isCallActive(activeCall) && (
@@ -29959,10 +31511,9 @@ export default function App() {
 
             {/* Quick End Call */}
             <Button
-              variant="ghost"
               size="icon"
               onClick={handleTerminateCall}
-              className="h-8 w-8 rounded-full border-none bg-rose-600 hover:bg-rose-700 text-white p-0 flex items-center justify-center"
+              className="h-8 w-8 rounded-full border-none bg-red-600 dark:bg-red-600 hover:bg-red-700 dark:hover:bg-red-700 text-white p-0 flex items-center justify-center"
               title="End Call"
             >
               <Phone className="h-4 w-4 fill-current text-white rotate-[135deg]" />
@@ -30150,7 +31701,7 @@ export default function App() {
                       )}
                     >
                       <span className={cn("text-[10px] font-mono", isDarkTheme ? "text-white/75" : "text-slate-700")}>
-                        {format(new Date(), 'HH:mm:ss')}
+                        {formatUtcClock(liveTimestamp, true)} UTC
                       </span>
                     </div>
 
@@ -30271,7 +31822,7 @@ export default function App() {
                   )}
                 >
                   <span className="text-xs font-bold tracking-wider">
-                    {format(new Date(), 'MMM dd, yyyy')}
+                    {new Date(liveTimestamp).toLocaleDateString(undefined, { month: 'short', day: '2-digit', year: 'numeric', timeZone: 'UTC' })} UTC
                   </span>
                 </div>
 
@@ -31063,15 +32614,12 @@ export default function App() {
                                 >
                                   <div className="flex items-center gap-2.5 min-w-0">
                                     <div className="h-8 w-8 rounded-md bg-muted flex items-center justify-center shrink-0">
-                                      <span
-                                        key={`gs-icon-${item.id}-${shakingItems[item.id] || 0}`}
-                                        className={cn(
-                                          "inline-flex shrink-0",
-                                          (shakingItems[item.id] || 0) > 0 && "animate-subtle-shake"
-                                        )}
+                                      <StateBounceIcon
+                                        stateKey={item.badgeText || ''}
+                                        shakeKey={shakingItems[item.id] || 0}
                                       >
                                         {item.icon}
-                                      </span>
+                                      </StateBounceIcon>
                                     </div>
                                     <div className="min-w-0">
                                       <p className="text-sm font-medium truncate group-hover:text-primary transition-colors">

@@ -44,7 +44,7 @@ import {
   Waves
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 
 interface DeviceCardProps {
   key?: string | number;
@@ -80,43 +80,43 @@ const getIcon = (device: Device) => {
   
   switch (type) {
     case 'light':
-      if (status === 'off' || value === 0) return <LightbulbOff className="h-5 w-5 text-muted-foreground" />;
-      if (value && value < 33) return <Lightbulb className="h-5 w-5 text-yellow-500/50" />;
-      if (value && value < 66) return <Lightbulb className="h-5 w-5 text-yellow-500/80" />;
-      return <Lightbulb className="h-5 w-5 text-yellow-500" />;
+      if (status === 'off' || value === 0) return <LightbulbOff className="h-5 w-5 text-muted-foreground transition-colors duration-500 ease-in-out" />;
+      if (value && value < 33) return <Lightbulb className="h-5 w-5 text-yellow-500/50 transition-colors duration-500 ease-in-out" />;
+      if (value && value < 66) return <Lightbulb className="h-5 w-5 text-yellow-500/80 transition-colors duration-500 ease-in-out" />;
+      return <Lightbulb className="h-5 w-5 text-yellow-500 transition-colors duration-500 ease-in-out" />;
     case 'door':
-      if (isLocked) return <Lock className="h-5 w-5 text-red-500" />;
-      if (status === 'open') return <DoorOpen className="h-5 w-5 text-green-500" />;
-      return <Unlock className="h-5 w-5 text-yellow-500" />;
+      if (isLocked) return <Lock className="h-5 w-5 text-red-500 transition-colors duration-500 ease-in-out" />;
+      if (status === 'open') return <DoorOpen className="h-5 w-5 text-green-500 transition-colors duration-500 ease-in-out" />;
+      return <Unlock className="h-5 w-5 text-yellow-500 transition-colors duration-500 ease-in-out" />;
     case 'window':
-      if (status === 'locked') return <Lock className="h-5 w-5 text-red-500" />;
-      if (status === 'open') return <WindowIcon className="h-5 w-5 text-green-500" />;
-      return <WindowIcon className="h-5 w-5 text-muted-foreground" />;
+      if (status === 'locked') return <Lock className="h-5 w-5 text-red-500 transition-colors duration-500 ease-in-out" />;
+      if (status === 'open') return <WindowIcon className="h-5 w-5 text-green-500 transition-colors duration-500 ease-in-out" />;
+      return <WindowIcon className="h-5 w-5 text-muted-foreground transition-colors duration-500 ease-in-out" />;
     case 'appliance':
-      return <Power className={cn("h-5 w-5 transition-colors", color)} />;
+      return <Power className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", color)} />;
     case 'utility': {
       const ut = Number(device.utilityType || 1);
       const compId = Number(device.utilityComponent);
       const compName = String(device.utilityComponentName ?? device.utilityComponent ?? '').trim().toLowerCase().replace(/\s+/g, '');
       if (ut === 2 && (compId === UtilityComponent.SwimmingPool || compName === 'swimmingpool')) {
-        return <Waves className={cn("h-5 w-5 transition-colors", isActive ? "text-sky-500" : "text-muted-foreground")} />;
+        return <Waves className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-sky-500" : "text-muted-foreground")} />;
       }
-      if (ut === 2) return <Droplets className={cn("h-5 w-5 transition-colors", isActive ? "text-sky-500" : "text-muted-foreground")} />;
-      if (ut === 3) return <Flame className={cn("h-5 w-5 transition-colors", isActive ? "text-orange-500" : "text-muted-foreground")} />;
-      if (ut === 4) return <Wind className={cn("h-5 w-5 transition-colors", isActive ? "text-cyan-500" : "text-muted-foreground")} />;
-      if (ut === 5) return <Radio className={cn("h-5 w-5 transition-colors", isActive ? "text-indigo-500" : "text-muted-foreground")} />;
-      if (ut === 6) return <Sprout className={cn("h-5 w-5 transition-colors", isActive ? "text-emerald-500" : "text-muted-foreground")} />;
-      if (ut === 7) return <ShieldAlert className={cn("h-5 w-5 transition-colors", isActive ? "text-rose-500" : "text-muted-foreground")} />;
-      return <Zap className={cn("h-5 w-5 transition-colors", color)} />;
+      if (ut === 2) return <Droplets className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-sky-500" : "text-muted-foreground")} />;
+      if (ut === 3) return <Flame className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-orange-500" : "text-muted-foreground")} />;
+      if (ut === 4) return <Wind className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-cyan-500" : "text-muted-foreground")} />;
+      if (ut === 5) return <Radio className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-indigo-500" : "text-muted-foreground")} />;
+      if (ut === 6) return <Sprout className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-emerald-500" : "text-muted-foreground")} />;
+      if (ut === 7) return <ShieldAlert className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", isActive ? "text-rose-500" : "text-muted-foreground")} />;
+      return <Zap className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", color)} />;
     }
     case 'camera':
-      return <Camera className={cn("h-5 w-5 transition-colors", color)} />;
+      return <Camera className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", color)} />;
     case 'external' as any:
-      return <Radio className={cn("h-5 w-5 transition-colors", color)} />;
+      return <Radio className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", color)} />;
     case 'speaker':
-      return <Tv className={cn("h-5 w-5 transition-colors", color)} />;
+      return <Tv className={cn("h-5 w-5 transition-colors duration-500 ease-in-out", color)} />;
     default:
-      return <Power className="h-5 w-5" />;
+      return <Power className="h-5 w-5 transition-colors duration-500 ease-in-out" />;
   }
 };
 
@@ -358,8 +358,12 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
     >
       <Card 
         className={cn(
-          "group relative overflow-hidden transition-all duration-300 hover:shadow-md border",
-          isActive ? "border-primary/50 bg-primary/5" : "bg-card",
+          "group relative overflow-hidden transition-[background-color,border-color,box-shadow,color] duration-500 ease-in-out hover:shadow-md border",
+          (device.type === 'door' || device.type === 'window') && isLocked
+            ? "border-red-500/30 bg-red-500/5 dark:border-red-500/25 dark:bg-red-500/10"
+            : isActive
+              ? "border-primary/50 bg-primary/5"
+              : "bg-card",
           onClick ? "cursor-pointer" : ""
         )}
         onClick={() => {
@@ -370,9 +374,20 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
           <div className="flex items-center gap-2.5 min-w-0">
             <span
               key={`main-icon-${mainShakeNonce}`}
-              className={cn("inline-flex items-center justify-center shrink-0", mainShakeNonce > 0 && "animate-subtle-shake")}
+              className={cn("inline-flex items-center justify-center shrink-0 transition-colors duration-500 ease-in-out", mainShakeNonce > 0 && "animate-icon-bounce")}
             >
-              {getIcon(device)}
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={`${device.type}-${device.status}-${isActive ? 'active' : 'idle'}-${isLocked ? 'locked' : 'unlocked'}`}
+                  initial={{ opacity: 0, scale: 0.72, y: 2 }}
+                  animate={{ opacity: 1, scale: 1, y: 0 }}
+                  exit={{ opacity: 0, scale: 0.72, y: -2 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 14, mass: 0.7 }}
+                  className="inline-flex items-center justify-center"
+                >
+                  {getIcon(device)}
+                </motion.span>
+              </AnimatePresence>
             </span>
             <div className="flex flex-col min-w-0">
               <CardTitle className="text-sm font-medium leading-none truncate">
@@ -416,7 +431,7 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                   size="icon" 
                   disabled={!canUpdate}
                   className={cn(
-                    "h-8 w-8 transition-colors",
+                    "h-8 w-8 transition-[background-color,color] duration-300 ease-in-out",
                     isLocked ? "text-red-500 hover:bg-red-500/10" : "text-green-500 hover:bg-green-500/10",
                     !canUpdate && "opacity-50 cursor-not-allowed"
                   )}
@@ -427,9 +442,20 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                 >
                   <span
                     key={`hdr-lock-icon-${lockShakeNonce}`}
-                    className={cn("inline-flex items-center justify-center", lockShakeNonce > 0 && "animate-subtle-shake")}
+                    className={cn("inline-flex items-center justify-center transition-colors duration-500 ease-in-out", lockShakeNonce > 0 && "animate-icon-bounce")}
                   >
-                    {isLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.span
+                        key={isLocked ? 'hdr-locked' : 'hdr-unlocked'}
+                        initial={{ opacity: 0, scale: 0.72, rotate: isLocked ? -12 : 12 }}
+                        animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                        exit={{ opacity: 0, scale: 0.72, rotate: isLocked ? 12 : -12 }}
+                        transition={{ type: "spring", stiffness: 460, damping: 14, mass: 0.7 }}
+                        className="inline-flex items-center justify-center"
+                      >
+                        {isLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
+                      </motion.span>
+                    </AnimatePresence>
                   </span>
                 </Button>
               ) : (
@@ -447,7 +473,7 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
         <CardContent>
           <div className="flex flex-col gap-4">
           <div className="flex items-center justify-between gap-2 min-w-0">
-            <Badge variant={isActive ? "default" : "secondary"} className="text-[10px] uppercase tracking-wider shrink-0">
+            <Badge variant={isActive ? "default" : "secondary"} className="text-[10px] uppercase tracking-wider shrink-0 transition-colors duration-300 ease-in-out">
               {device.status.replace('-', ' ')}
             </Badge>
             {device.value !== undefined && (!isActive || isSummary) && (
@@ -485,10 +511,10 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                   size="icon" 
                   disabled={!canUpdate}
                   className={cn(
-                    "h-8 w-8 transition-colors rounded-lg border flex items-center justify-center shadow-sm",
+                    "h-8 w-8 transition-[background-color,border-color,color,box-shadow] duration-300 ease-in-out rounded-lg border flex items-center justify-center shadow-sm",
                     isLocked 
-                      ? "border-green-200 bg-green-50 text-green-700 hover:bg-green-100" 
-                      : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100",
+                      ? "border-green-200 bg-green-50 text-green-700 hover:bg-green-100 dark:border-green-800/70 dark:bg-green-950/40 dark:text-green-400" 
+                      : "border-red-200 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-400",
                     !canUpdate && "opacity-40 cursor-not-allowed border-gray-200 bg-gray-50 text-gray-400"
                   )}
                   onClick={(e) => { e.stopPropagation(); if (canUpdate) handleDoorAction(isLocked ? 'unlock' : 'lock'); }}
@@ -496,9 +522,20 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                 >
                   <span
                     key={`btn-lock-icon-${lockShakeNonce}`}
-                    className={cn("inline-flex items-center justify-center", lockShakeNonce > 0 && "animate-subtle-shake")}
+                    className={cn("inline-flex items-center justify-center transition-colors duration-500 ease-in-out", lockShakeNonce > 0 && "animate-icon-bounce")}
                   >
-                    {isLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.span
+                        key={isLocked ? 'btn-locked' : 'btn-unlocked'}
+                        initial={{ opacity: 0, scale: 0.72, rotate: isLocked ? -12 : 12 }}
+                        animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                        exit={{ opacity: 0, scale: 0.72, rotate: isLocked ? 12 : -12 }}
+                        transition={{ type: "spring", stiffness: 460, damping: 14, mass: 0.7 }}
+                        className="inline-flex items-center justify-center"
+                      >
+                        {isLocked ? <Unlock className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                      </motion.span>
+                    </AnimatePresence>
                   </span>
                 </Button>
                 <Button 
@@ -506,10 +543,10 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                   size="icon" 
                   disabled={isLocked || !canUpdate}
                   className={cn(
-                    "h-8 w-8 transition-colors rounded-lg border flex items-center justify-center shadow-sm",
+                    "h-8 w-8 transition-[background-color,border-color,color,opacity,box-shadow] duration-500 ease-in-out rounded-lg border flex items-center justify-center shadow-sm",
                     isOpen
-                      ? "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                      : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100",
+                      ? "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                      : "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 dark:border-blue-800/70 dark:bg-blue-950/40 dark:text-blue-400",
                     (isLocked || !canUpdate) && "opacity-40 cursor-not-allowed border-gray-200 bg-gray-50 text-gray-400"
                   )}
                   onClick={(e) => { e.stopPropagation(); if (canUpdate) handleDoorAction(isOpen ? 'close' : 'open'); }}
@@ -517,13 +554,24 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
                 >
                   <span
                     key={`btn-open-icon-${openShakeNonce}`}
-                    className={cn("inline-flex items-center justify-center", openShakeNonce > 0 && "animate-subtle-shake")}
+                    className={cn("inline-flex items-center justify-center transition-colors duration-500 ease-in-out", openShakeNonce > 0 && "animate-icon-bounce")}
                   >
-                    {device.type === 'door' ? (
-                      isOpen ? <DoorOpen className="h-4 w-4" /> : <DoorClosed className="h-4 w-4" />
-                    ) : (
-                      isOpen ? <WindowIcon className="h-4 w-4" /> : <WindowIcon className="h-4 w-4 opacity-40" />
-                    )}
+                    <AnimatePresence mode="wait" initial={false}>
+                      <motion.span
+                        key={isOpen ? 'btn-open' : 'btn-closed'}
+                        initial={{ opacity: 0, scale: 0.72, y: 2 }}
+                        animate={{ opacity: 1, scale: 1, y: 0 }}
+                        exit={{ opacity: 0, scale: 0.72, y: -2 }}
+                        transition={{ type: "spring", stiffness: 460, damping: 14, mass: 0.7 }}
+                        className="inline-flex items-center justify-center"
+                      >
+                        {device.type === 'door' ? (
+                          isOpen ? <DoorOpen className="h-4 w-4" /> : <DoorClosed className="h-4 w-4" />
+                        ) : (
+                          isOpen ? <WindowIcon className="h-4 w-4" /> : <WindowIcon className="h-4 w-4 opacity-40" />
+                        )}
+                      </motion.span>
+                    </AnimatePresence>
                   </span>
                 </Button>
               </div>

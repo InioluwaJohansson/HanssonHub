@@ -17,6 +17,7 @@ import { DeviceTypeIcon } from './DeviceSessionsPanel';
 import { AuthImg } from './AuthMedia';
 import { getFullImageUrl } from '../utils/fileAccess';
 import { GenericNames, GetDeviceSessionDto, GetPersonDto } from '../types';
+import { formatUtcClock, parseUtcTimestamp } from '../utils/utcTime';
 
 interface DeviceVerificationTrayProps {
   verifications: GetDeviceSessionDto[];
@@ -30,12 +31,9 @@ interface DeviceVerificationTrayProps {
 
 function formatVerifyTime(value?: string | null): string {
   if (!value) return 'Just now';
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return 'Just now';
-  return d.toLocaleTimeString(undefined, {
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  const ms = parseUtcTimestamp(value);
+  if (Number.isNaN(ms)) return 'Just now';
+  return `${formatUtcClock(ms)} UTC`;
 }
 
 function getInitials(name?: string | null): string {
