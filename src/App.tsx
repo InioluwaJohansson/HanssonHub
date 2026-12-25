@@ -315,6 +315,9 @@ import {
   DoorClosed,
   LightbulbOff,
   PanelTop,
+  PanelRight,
+  GripHorizontal,
+  GripVertical,
   Scaling,
   MoveDiagonal2,
   Box
@@ -1509,6 +1512,339 @@ const ChatGridMediaItem: React.FC<{
         </button>
       )}
       {overlay}
+    </div>
+  );
+};
+
+const IMAGE_FILE_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'heic', 'heif', 'avif',
+]);
+const VIDEO_FILE_EXTENSIONS = new Set([
+  'mp4', 'webm', 'mov', 'mkv', 'avi', 'm4v', '3gp', 'ogv',
+]);
+const AUDIO_FILE_EXTENSIONS = new Set([
+  'mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'opus', 'amr',
+]);
+
+const getFileExtensionFromPathOrName = (value?: string | null): string => {
+  if (!value) return '';
+  const clean = value.split('?')[0].split('#')[0];
+  const lastDot = clean.lastIndexOf('.');
+  if (lastDot === -1 || lastDot === clean.length - 1) return '';
+  return clean.slice(lastDot + 1).toLowerCase();
+};
+
+const getBaseNameFromPath = (value?: string | null): string => {
+  if (!value || value.startsWith('data:') || value.startsWith('blob:')) return '';
+  const clean = value.split('?')[0].split('#')[0];
+  const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+  const raw = idx >= 0 ? clean.slice(idx + 1) : clean;
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
+};
+
+type RefAttachmentKind = 'image' | 'video' | 'audio' | 'file';
+
+const classifyReferencedAttachment = (att?: MessageAttachmentDto | null): RefAttachmentKind => {
+  if (!att) return 'file';
+  const rawType = att.type as any;
+  const typeStr = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
+  const contentType = att.contentType?.toLowerCase() || '';
+  const pathLower = att.filePath?.toLowerCase() || '';
+  const ext = getFileExtensionFromPathOrName(att.fileName) || getFileExtensionFromPathOrName(att.filePath);
+
+  if (
+    rawType === MessageType.Image ||
+    typeStr === 'image' ||
+    typeStr === '1' ||
+    contentType.startsWith('image/') ||
+    pathLower.startsWith('data:image') ||
+    IMAGE_FILE_EXTENSIONS.has(ext)
+  ) {
+    return 'image';
+  }
+  if (
+    rawType === MessageType.Video ||
+    typeStr === 'video' ||
+    typeStr === '2' ||
+    contentType.startsWith('video/') ||
+    pathLower.startsWith('data:video') ||
+    VIDEO_FILE_EXTENSIONS.has(ext)
+  ) {
+    return 'video';
+  }
+  if (
+    rawType === MessageType.Audio ||
+    typeStr === 'audio' ||
+    typeStr === '3' ||
+    contentType.startsWith('audio/') ||
+    pathLower.startsWith('data:audio') ||
+    AUDIO_FILE_EXTENSIONS.has(ext)
+  ) {
+    return 'audio';
+  }
+  return 'file';
+};
+
+const isCaptionJustFileName = (caption: string, att?: MessageAttachmentDto | null): boolean => {
+  const normalizedCaption = caption.trim().toLowerCase();
+  if (!normalizedCaption) return false;
+  if (att?.fileName && normalizedCaption === att.fileName.trim().toLowerCase()) return true;
+  const baseName = getBaseNameFromPath(att?.filePath);
+  if (baseName && normalizedCaption === baseName.toLowerCase()) return true;
+  return false;
+};
+
+const ReferencedMessagePreview = ({
+  message,
+  senderName,
+  chatId,
+  variant = 'quote',
+}: {
+  message: MessageDto;
+  senderName: string;
+  chatId?: number | null;
+  variant?: 'quote' | 'composer';
+}) => {
+  const scopeKey = chatId ? `chat:${chatId}` : undefined;
+  const isComposer = variant === 'composer';
+
+  if (message.isDeleted) {
+    return (
+      <div className="flex items-stretch justify-between min-w-0 flex-1">
+        <div className={cn("flex flex-col justify-center min-w-0 flex-1", isComposer ? "py-0.5 pr-2" : "px-2.5 py-1.5 bg-white/40 dark:bg-white/5 min-h-[40px]")}>
+          <p className={cn("font-semibold leading-tight mb-0.5 truncate", isComposer ? "text-xs text-primary" : "text-[12px] text-[#1fa855]")}>
+            {senderName}
+          </p>
+          <div className="flex items-center gap-1.5 text-[12px] text-slate-500 dark:text-zinc-400 italic min-w-0">
+            <Ban className="h-3.5 w-3.5 shrink-0 opacity-70" />
+            <span className="truncate">This message was deleted</span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const attachments = Array.isArray(message.attachments) ? message.attachments : [];
+  const classified = attachments.map((att) => ({ att, kind: classifyReferencedAttachment(att) }));
+
+  const firstImage = classified.find((item) => item.kind === 'image');
+  const firstVideo = classified.find((item) => item.kind === 'video');
+  const firstAudio = classified.find((item) => item.kind === 'audio');
+  const nonMediaFiles = classified.filter((item) => item.kind === 'file');
+
+  const rawType = message.type as any;
+  const rawTypeStr = typeof rawType === 'string' ? rawType.trim().toLowerCase() : '';
+  const msgIsImageType = rawType === MessageType.Image || rawTypeStr === 'image' || rawTypeStr === '1';
+  const msgIsVideoType = rawType === MessageType.Video || rawTypeStr === 'video' || rawTypeStr === '2';
+  const msgIsAudioType = rawType === MessageType.Audio || rawTypeStr === 'audio' || rawTypeStr === '3';
+  const msgIsFileType = rawType === MessageType.File || rawTypeStr === 'file' || rawTypeStr === '4';
+
+  const fallbackMediaUrl = (message as any).mediaUrl || (message as any).fileUrl || (message as any).documentUrl || (message as any).audioUrl;
+  const trimmedContent = message.content?.trim() || '';
+
+  let previewKind: 'image' | 'video' | 'audio' | 'file' | 'text' = 'text';
+  let activeAtt: MessageAttachmentDto | undefined;
+  let extraCount = 0;
+
+  if (firstImage) {
+    previewKind = 'image';
+    activeAtt = firstImage.att;
+    extraCount = Math.max(0, attachments.length - 1);
+  } else if (firstVideo) {
+    previewKind = 'video';
+    activeAtt = firstVideo.att;
+    extraCount = Math.max(0, attachments.length - 1);
+  } else if (nonMediaFiles.length > 0) {
+    previewKind = 'file';
+    activeAtt = nonMediaFiles[0].att;
+    extraCount = Math.max(0, nonMediaFiles.length - 1);
+  } else if (firstAudio) {
+    previewKind = 'audio';
+    activeAtt = firstAudio.att;
+  } else if (msgIsImageType) {
+    previewKind = 'image';
+  } else if (msgIsVideoType) {
+    previewKind = 'video';
+  } else if (msgIsAudioType) {
+    previewKind = 'audio';
+  } else if (msgIsFileType) {
+    previewKind = 'file';
+  }
+
+  const rawThumbPath = activeAtt?.thumbnailPath || (previewKind === 'image' ? activeAtt?.filePath || fallbackMediaUrl : undefined);
+  const resolvedThumbUrl = rawThumbPath ? getFullImageUrl(rawThumbPath) || undefined : undefined;
+  const rawVideoPath = previewKind === 'video' ? activeAtt?.filePath || fallbackMediaUrl : undefined;
+  const resolvedVideoUrl = rawVideoPath ? getFullImageUrl(rawVideoPath) || undefined : undefined;
+  const videoPosterUrl = previewKind === 'video' && activeAtt?.thumbnailPath ? getFullImageUrl(activeAtt.thumbnailPath) || undefined : undefined;
+
+  const showCaptionForMedia =
+    trimmedContent.length > 0 &&
+    !isCaptionJustFileName(trimmedContent, activeAtt) &&
+    !(previewKind === 'image' && /^\[?image\]?$/i.test(trimmedContent)) &&
+    !(previewKind === 'video' && /^\[?video\]?$/i.test(trimmedContent)) &&
+    !(previewKind === 'audio' && /^\[?audio\]?$/i.test(trimmedContent));
+
+  const documentFileName =
+    activeAtt?.fileName?.trim() ||
+    getBaseNameFromPath(activeAtt?.filePath || fallbackMediaUrl) ||
+    'Document';
+  const documentExt = (
+    activeAtt?.contentType?.split('/')[1]?.split(';')[0] ||
+    getFileExtensionFromPathOrName(documentFileName) ||
+    'FILE'
+  )
+    .toUpperCase()
+    .slice(0, 5);
+  const showCaptionForFile =
+    trimmedContent.length > 0 &&
+    !isCaptionJustFileName(trimmedContent, activeAtt) &&
+    trimmedContent.toLowerCase() !== documentFileName.toLowerCase();
+
+  return (
+    <div className="flex items-stretch justify-between min-w-0 flex-1 gap-2">
+      <div
+        className={cn(
+          "flex flex-col justify-center min-w-0 flex-1",
+          isComposer ? "py-0.5 pl-0.5" : "px-2.5 py-1.5 bg-white/40 dark:bg-white/5 min-h-[44px]"
+        )}
+      >
+        <p
+          className={cn(
+            "font-semibold leading-tight mb-0.5 truncate",
+            isComposer ? "text-xs text-[#1fa855] dark:text-[#25d366]" : "text-[12px] text-[#1fa855] dark:text-[#25d366]"
+          )}
+        >
+          {senderName}
+        </p>
+
+        {previewKind === 'image' && (
+          <div className="flex items-center gap-1.5 text-[12px] text-slate-600 dark:text-zinc-300 leading-tight min-w-0">
+            <Camera className="h-3.5 w-3.5 shrink-0 opacity-75" />
+            <span className="truncate">
+              {showCaptionForMedia ? trimmedContent : extraCount > 0 ? `${extraCount + 1} Photos` : 'Photo'}
+            </span>
+          </div>
+        )}
+
+        {previewKind === 'video' && (
+          <div className="flex items-center gap-1.5 text-[12px] text-slate-600 dark:text-zinc-300 leading-tight min-w-0">
+            <Video className="h-3.5 w-3.5 shrink-0 opacity-75" />
+            <span className="truncate">
+              {showCaptionForMedia ? trimmedContent : extraCount > 0 ? `Video (+${extraCount})` : 'Video'}
+            </span>
+          </div>
+        )}
+
+        {previewKind === 'audio' && (
+          <div className="flex items-center gap-1.5 text-[12px] text-slate-600 dark:text-zinc-300 leading-tight min-w-0">
+            <Mic className="h-3.5 w-3.5 shrink-0 opacity-75" />
+            <span className="truncate">
+              {showCaptionForMedia ? trimmedContent : 'Voice message'}
+            </span>
+          </div>
+        )}
+
+        {previewKind === 'file' && (
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 text-[12px] text-slate-700 dark:text-zinc-200 leading-tight min-w-0">
+              <FileText className="h-3.5 w-3.5 shrink-0 text-orange-500 dark:text-orange-400" />
+              <span className="truncate font-medium">
+                {documentFileName}
+                {extraCount > 0 ? ` (+${extraCount})` : ''}
+              </span>
+            </div>
+            {showCaptionForFile && (
+              <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5 leading-tight">
+                {trimmedContent}
+              </p>
+            )}
+          </div>
+        )}
+
+        {previewKind === 'text' && (
+          <p className="truncate text-slate-600 dark:text-zinc-300 text-[12px] leading-tight opacity-90">
+            {trimmedContent || 'Message'}
+          </p>
+        )}
+      </div>
+
+      {previewKind === 'image' && (
+        <div
+          className={cn(
+            "shrink-0 relative overflow-hidden bg-black/10 dark:bg-white/10 flex items-center justify-center",
+            isComposer ? "w-12 h-12 rounded-md self-center" : "w-12 min-h-[44px] self-stretch"
+          )}
+        >
+          {resolvedThumbUrl ? (
+            <AuthImg
+              src={resolvedThumbUrl}
+              priority={FilePriority.CHAT_IMAGE}
+              mimeTypeHint={inferMimeTypeFromAttachment(activeAtt?.fileName, activeAtt?.contentType, 'image')}
+              scopeKey={scopeKey}
+              alt="Photo"
+              className="w-full h-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <ImageIcon className="h-5 w-5 text-slate-500 dark:text-zinc-400" />
+          )}
+        </div>
+      )}
+
+      {previewKind === 'video' && (
+        <div
+          className={cn(
+            "shrink-0 relative overflow-hidden bg-slate-900/80 flex items-center justify-center",
+            isComposer ? "w-12 h-12 rounded-md self-center" : "w-12 min-h-[44px] self-stretch"
+          )}
+        >
+          {videoPosterUrl ? (
+            <AuthImg
+              src={videoPosterUrl}
+              priority={FilePriority.CHAT_IMAGE}
+              mimeTypeHint={inferMimeTypeFromAttachment(activeAtt?.fileName, activeAtt?.contentType, 'image')}
+              scopeKey={scopeKey}
+              alt="Video"
+              className="w-full h-full object-cover"
+              referrerPolicy="no-referrer"
+            />
+          ) : resolvedVideoUrl ? (
+            <AuthVideo
+              src={resolvedVideoUrl}
+              priority={FilePriority.CHAT_MEDIA}
+              mimeTypeHint={inferMimeTypeFromAttachment(activeAtt?.fileName, activeAtt?.contentType, 'video')}
+              scopeKey={scopeKey}
+              muted
+              playsInline
+              preload="metadata"
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <Video className="h-5 w-5 text-white/75" />
+          )}
+          <div className="absolute inset-0 bg-black/25 flex items-center justify-center pointer-events-none">
+            <Play className="h-3.5 w-3.5 text-white fill-white drop-shadow" />
+          </div>
+        </div>
+      )}
+
+      {previewKind === 'file' && (
+        <div
+          className={cn(
+            "shrink-0 bg-orange-500/15 dark:bg-orange-500/20 text-orange-600 dark:text-orange-300 flex flex-col items-center justify-center gap-0.5 px-1",
+            isComposer ? "w-11 h-11 rounded-md self-center" : "w-11 min-h-[44px] self-stretch"
+          )}
+        >
+          <FileText className="h-4 w-4 shrink-0" />
+          <span className="text-[9px] font-bold uppercase leading-none tracking-tight truncate max-w-full">
+            {documentExt}
+          </span>
+        </div>
+      )}
     </div>
   );
 };
@@ -6153,6 +6489,96 @@ export default function App() {
   const [isCallMuted, setIsCallMuted] = React.useState(false);
   const [isCallCameraEnabled, setIsCallCameraEnabled] = React.useState(false);
   const [isCallScreenSharing, setIsCallScreenSharing] = React.useState(false);
+  const [videoTrackAlignment, setVideoTrackAlignment] = React.useState<'vertical' | 'horizontal'>(() => {
+    try {
+      const saved = localStorage.getItem('video_track_alignment');
+      if (saved === 'horizontal' || saved === 'vertical') return saved;
+    } catch {}
+    return 'vertical';
+  });
+  const [videoTrackPos, setVideoTrackPos] = React.useState<{ x: number; y: number } | null>(null);
+  const videoTrackRef = React.useRef<HTMLDivElement>(null);
+  const videoTrackDragRef = React.useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    try {
+      localStorage.setItem('video_track_alignment', videoTrackAlignment);
+    } catch {}
+  }, [videoTrackAlignment]);
+
+  const handleToggleVideoTrackAlignment = React.useCallback(() => {
+    setVideoTrackAlignment(prev => (prev === 'vertical' ? 'horizontal' : 'vertical'));
+    setVideoTrackPos(null);
+  }, []);
+
+  const handleVideoTrackPointerDown = React.useCallback((e: React.PointerEvent<HTMLElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const el = videoTrackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    videoTrackDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: rect.left,
+      originY: rect.top,
+    };
+    setVideoTrackPos({ x: rect.left, y: rect.top });
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    e.preventDefault();
+  }, []);
+
+  React.useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      const drag = videoTrackDragRef.current;
+      const el = videoTrackRef.current;
+      if (!drag || !el || drag.pointerId !== e.pointerId) return;
+      const rect = el.getBoundingClientRect();
+      const rawX = drag.originX + (e.clientX - drag.startX);
+      const rawY = drag.originY + (e.clientY - drag.startY);
+      const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+      const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+      setVideoTrackPos({
+        x: Math.min(Math.max(8, rawX), maxX),
+        y: Math.min(Math.max(8, rawY), maxY),
+      });
+    };
+    const handlePointerUp = (e: PointerEvent) => {
+      if (videoTrackDragRef.current && videoTrackDragRef.current.pointerId === e.pointerId) {
+        videoTrackDragRef.current = null;
+      }
+    };
+    const handleResize = () => {
+      setVideoTrackPos(prev => {
+        if (!prev || !videoTrackRef.current) return prev;
+        const rect = videoTrackRef.current.getBoundingClientRect();
+        const maxX = Math.max(8, window.innerWidth - rect.width - 8);
+        const maxY = Math.max(8, window.innerHeight - rect.height - 8);
+        return {
+          x: Math.min(Math.max(8, prev.x), maxX),
+          y: Math.min(Math.max(8, prev.y), maxY),
+        };
+      });
+    };
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, []);
 
   const isCallActive = React.useCallback((call: CallDto | null | undefined): boolean => {
     if (!call || !call.id) return false;
@@ -6638,6 +7064,9 @@ export default function App() {
     if (wasCallActiveRef.current) {
       wasCallActiveRef.current = false;
       cleanupAllPeerConnections();
+    }
+    if (activeCall && !activeNow) {
+      setVideoTrackPos(null);
     }
   }, [activeCall, isCallActive, cleanupAllPeerConnections]);
 
@@ -7839,6 +8268,7 @@ export default function App() {
   const playbackAudioRef = React.useRef<HTMLAudioElement | null>(null);
   const [uploadProgress, setUploadProgress] = React.useState<Record<number, number>>({});
   const [highlightedMessageId, setHighlightedMessageId] = React.useState<number | null>(null);
+  const highlightTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeRecordingUsersRef = React.useRef<Record<string, boolean>>({});
   const activeTypingUsersRef = React.useRef<Record<string, boolean>>({});
   const [playingAudioId, setPlayingAudioId] = React.useState<number | null>(null);
@@ -27797,7 +28227,12 @@ export default function App() {
                                           }}
                                           key={msg.id || idx} 
                                           id={`msg-${msg.id}`}
-                                          className={cn("group/row flex items-center gap-1.5 w-full mb-1", isMe ? "justify-end" : "justify-start", selectedMessageId === msg.id ? "z-50 relative" : "")}
+                                          className={cn(
+                                            "group/row flex items-center gap-1.5 w-full mb-1 py-0.5 rounded-lg transition-colors duration-500",
+                                            isMe ? "justify-end" : "justify-start",
+                                            highlightedMessageId === msg.id ? "bg-[#b8ecc0]/70 dark:bg-[#00a884]/25" : "",
+                                            selectedMessageId === msg.id ? "z-50 relative" : ""
+                                          )}
                                         >
                                           {isMe && !msg.isDeleted && (
                                             <div className="opacity-0 group-hover/row:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
@@ -27831,9 +28266,11 @@ export default function App() {
                                           )}
                                           <div 
                                             className={cn(
-                                              "group/msg relative max-w-[85%] lg:max-w-[70%] xl:max-w-[60%] p-2 rounded-xl shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] transition-all duration-300",
+                                              "group/msg relative max-w-[85%] lg:max-w-[70%] xl:max-w-[60%] p-2 rounded-xl shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] transition-all duration-500",
                                               highlightedMessageId === msg.id 
-                                                ? "bg-[#fff59d] dark:bg-[#025143] ring-2 ring-amber-400 scale-[1.03] shadow-md rounded-xl ml-6 mr-6 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]" 
+                                                ? (isMe
+                                                    ? "bg-[#b9efbe] dark:bg-[#0d624d] rounded-tr-none ml-4 ring-2 ring-[#25d366]/70 shadow-md text-[#111b21] dark:text-[#e9edef]"
+                                                    : "bg-[#d2f5d6] dark:bg-[#144d37] rounded-tl-none mr-4 ring-2 ring-[#25d366]/70 shadow-md text-[#111b21] dark:text-[#e9edef]")
                                                 : (isMe ? "bg-[#d9fdd3] dark:bg-[#005c4b] rounded-tr-none ml-4 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]" : "bg-white dark:bg-[#202c33] rounded-tl-none mr-4 text-[#111b21] dark:text-zinc-100 dark:text-[#e9edef]"),
                                               selectedMessageId === msg.id ? "shadow-2xl scale-[1.02]" : ""
                                             )}
@@ -27884,19 +28321,9 @@ export default function App() {
                                                     const repliedMsg = (chatMessages || []).find(m => m.id?.toString() === replyId?.toString()) || 
                                                                        allMessagesMapRef.current.get(replyId?.toString() || "") || 
                                                                        msg.replyTo;
-                                                    const getReplySnippet = (m: MessageDto) => {
-                                                      if (m.isDeleted) return "This message was deleted";
-                                                      if (m.content && m.content.trim()) return m.content;
-                                                      const firstAtt = m.attachments?.[0];
-                                                      if (m.type === MessageType.Audio || firstAtt?.contentType?.startsWith('audio/')) return "🎙️ Voice note";
-                                                      if (m.type === MessageType.Video || firstAtt?.contentType?.startsWith('video/')) return "🎥 Video";
-                                                      if (m.type === MessageType.Image || firstAtt?.contentType?.startsWith('image/')) return "📷 Photo";
-                                                      if (firstAtt?.fileName) return `📄 ${firstAtt.fileName}`;
-                                                      return `[${MessageType[m.type] || 'Attachment'}]`;
-                                                    };
                                                     return (
                                                       <div 
-                                                        className="mb-1.5 rounded-[6px] border-l-[3px] border-[#1fa855] bg-black/5 dark:bg-black/25 overflow-hidden cursor-pointer hover:bg-black/10 dark:hover:bg-black/35 transition-colors select-none"
+                                                        className="mb-1.5 rounded-[6px] border-l-[3px] border-[#1fa855] bg-black/[0.06] dark:bg-black/25 overflow-hidden cursor-pointer hover:bg-black/10 dark:hover:bg-black/35 transition-colors select-none flex items-stretch"
                                                         onClick={(e) => {
                                                           e.stopPropagation();
                                                           if (replyId) {
@@ -27906,29 +28333,31 @@ export default function App() {
                                                               target.scrollIntoView({ behavior: 'smooth', block: 'center' });
                                                               const numId = Number(replyId);
                                                               setHighlightedMessageId(isNaN(numId) ? (replyId as any) : numId);
-                                                              setTimeout(() => {
+                                                              if (highlightTimeoutRef.current) {
+                                                                clearTimeout(highlightTimeoutRef.current);
+                                                              }
+                                                              highlightTimeoutRef.current = setTimeout(() => {
                                                                 setHighlightedMessageId(null);
-                                                              }, 2000);
+                                                                highlightTimeoutRef.current = null;
+                                                              }, 2200);
                                                             } else {
                                                               toast.info("Referenced message is on an older page — pull up to load history");
                                                             }
                                                           }
                                                         }}
                                                       >
-                                                        <div className="px-2.5 py-1.5 bg-white/40 dark:bg-white/5 flex flex-col justify-center min-h-[36px]">
-                                                          {repliedMsg ? (
-                                                            <>
-                                                              <p className="font-semibold text-[#1fa855] text-[12px] leading-tight mb-0.5 truncate">
-                                                                {getMessageSenderName(repliedMsg)}
-                                                              </p>
-                                                              <p className="truncate text-slate-600 dark:text-zinc-300 text-[12px] leading-tight opacity-90">
-                                                                {getReplySnippet(repliedMsg)}
-                                                              </p>
-                                                            </>
-                                                          ) : (
+                                                        {repliedMsg ? (
+                                                          <ReferencedMessagePreview
+                                                            message={repliedMsg}
+                                                            senderName={getMessageSenderName(repliedMsg)}
+                                                            chatId={activeChatId}
+                                                            variant="quote"
+                                                          />
+                                                        ) : (
+                                                          <div className="px-2.5 py-1.5 bg-white/40 dark:bg-white/5 flex flex-col justify-center min-h-[36px] flex-1">
                                                             <p className="text-slate-500 dark:text-zinc-400 italic text-[11px]">Referenced message #{replyId}</p>
-                                                          )}
-                                                        </div>
+                                                          </div>
+                                                        )}
                                                       </div>
                                                     );
                                                   })()}
@@ -28407,27 +28836,15 @@ export default function App() {
 
               <div className="flex flex-col flex-1 relative gap-1 min-w-0">
                 {replyingTo && (
-                  <div className="mx-2 p-2 bg-slate-100 dark:bg-zinc-900 rounded-md border-l-4 border-primary flex items-center justify-between animate-in slide-in-from-bottom-2">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold text-primary truncate leading-tight uppercase tracking-widest">
-                        {getMessageSenderName(replyingTo)}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-zinc-400 truncate italic">
-                        {replyingTo.content?.trim()
-                          ? replyingTo.content
-                          : replyingTo.type === MessageType.Audio
-                            ? "🎙️ Voice note"
-                            : replyingTo.type === MessageType.Video
-                              ? "🎥 Video"
-                              : replyingTo.type === MessageType.Image
-                                ? "📷 Photo"
-                                : replyingTo.attachments?.[0]?.fileName
-                                  ? `📄 ${replyingTo.attachments[0].fileName}`
-                                  : `[${MessageType[replyingTo.type] || 'Attachment'}]`}
-                      </p>
-                    </div>
-                    <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0" onClick={() => setReplyingTo(null)}>
-                      <X className="h-3 w-3" />
+                  <div className="mx-2 p-2 bg-slate-100 dark:bg-zinc-900 rounded-md border-l-4 border-[#1fa855] flex items-center justify-between gap-2 animate-in slide-in-from-bottom-2">
+                    <ReferencedMessagePreview
+                      message={replyingTo}
+                      senderName={getMessageSenderName(replyingTo)}
+                      chatId={activeChatId}
+                      variant="composer"
+                    />
+                    <Button variant="ghost" size="icon" className="h-7 w-7 shrink-0 rounded-full hover:bg-black/5 dark:hover:bg-white/10" onClick={() => setReplyingTo(null)}>
+                      <X className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 )}
@@ -32038,7 +32455,243 @@ export default function App() {
         </DialogContent>
       </Dialog>
 
-      {activeCall && !isCallModalOpen && isCallActive(activeCall) && (
+      {/* Persistent Draggable Video Call Track Strip (for answered video calls) */}
+      {activeCall && isCallActive(activeCall) && activeCall.type === CallType.Video && activeCall.status === CallStatus.Connected && (() => {
+        const callChat = chats.find(c => c.id === activeCall.chatId);
+        const isGroupCall = callChat?.isGroup ?? false;
+        const otherPersonFromChat = callChat?.participants?.find(p => p.personId !== userProfile?.id);
+        const chatDisplayName = callChat ? getChatDisplayName(callChat) : "User";
+        const chatDisplayImage = callChat ? getChatDisplayImageUrl(callChat) : null;
+
+        let rawParticipants = activeCall.participants.filter(p => {
+          if (p.personId === userProfile?.id) return false;
+          if (isGroupCall) return p.status === CallParticipantStatus.Connected;
+          return true;
+        });
+
+        if (!isGroupCall && rawParticipants.length === 0) {
+          rawParticipants = [{
+            personId: otherPersonFromChat?.personId || 0,
+            fullName: otherPersonFromChat?.fullName || chatDisplayName,
+            profileImage: otherPersonFromChat?.imageUrl || chatDisplayImage || '',
+            status: CallParticipantStatus.Connected,
+            isMuted: false,
+            isCameraEnabled: true,
+            isScreenSharing: false,
+          }];
+        }
+
+        const trackParticipants = rawParticipants.map(p => ({
+          ...p,
+          fullName: p.fullName || (otherPersonFromChat?.personId === p.personId || !isGroupCall ? (otherPersonFromChat?.fullName || chatDisplayName) : undefined) || chatDisplayName,
+          profileImage: p.profileImage || (otherPersonFromChat?.personId === p.personId || !isGroupCall ? (otherPersonFromChat?.imageUrl || chatDisplayImage || '') : ''),
+        }));
+
+        const isVertical = videoTrackAlignment === 'vertical';
+
+        return (
+          <div
+            ref={videoTrackRef}
+            style={videoTrackPos ? { left: `${videoTrackPos.x}px`, top: `${videoTrackPos.y}px` } : undefined}
+            className={cn(
+              "fixed z-[10002] pointer-events-auto rounded-2xl border border-slate-700/80 bg-[#111b21]/92 backdrop-blur-xl text-white shadow-2xl shadow-black/50 overflow-hidden flex",
+              isVertical
+                ? "flex-col w-[216px] max-h-[calc(100vh-7rem)]"
+                : "flex-row items-center max-w-[calc(100vw-2rem)] h-auto",
+              !videoTrackPos && (isVertical
+                ? "top-20 right-4"
+                : "top-4 left-1/2 -translate-x-1/2")
+            )}
+          >
+            {/* Drag Handle & Controls Bar */}
+            <div
+              onPointerDown={handleVideoTrackPointerDown}
+              className={cn(
+                "flex items-center justify-between gap-1.5 bg-zinc-950/75 border-slate-700/70 cursor-grab active:cursor-grabbing select-none touch-none shrink-0",
+                isVertical
+                  ? "flex-row px-2.5 py-2 border-b w-full"
+                  : "flex-col px-2 py-2.5 border-r self-stretch"
+              )}
+              title="Drag to reposition video tracks"
+            >
+              <div className={cn("flex items-center gap-1.5 min-w-0", !isVertical && "flex-col")}>
+                {isVertical ? (
+                  <GripHorizontal className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                ) : (
+                  <GripVertical className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                )}
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="font-mono text-[10px] font-bold text-emerald-400 tabular-nums shrink-0">
+                  {formatCallTimer(callDurationSeconds)}
+                </span>
+              </div>
+
+              <div
+                className={cn("flex items-center gap-1", !isVertical && "flex-col")}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={handleToggleVideoTrackAlignment}
+                  className="h-6 w-6 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
+                  title={isVertical ? "Switch to top horizontal bar" : "Switch to right vertical bar"}
+                  aria-label={isVertical ? "Switch to horizontal alignment" : "Switch to vertical alignment"}
+                >
+                  {isVertical ? <PanelTop className="h-3.5 w-3.5" /> : <PanelRight className="h-3.5 w-3.5" />}
+                </Button>
+                {!isCallModalOpen && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setIsCallModalOpen(true)}
+                    className="h-6 w-6 rounded-md text-slate-300 hover:text-white hover:bg-white/10"
+                    title="Expand call window"
+                    aria-label="Expand call window"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {/* Live Video Tracks */}
+            <div
+              className={cn(
+                "flex gap-2 p-2 no-scrollbar",
+                isVertical
+                  ? "flex-col overflow-y-auto max-h-[calc(100vh-13rem)]"
+                  : "flex-row overflow-x-auto max-w-[calc(100vw-8.5rem)]"
+              )}
+            >
+              {/* Local User Track */}
+              <div
+                className={cn(
+                  "relative aspect-video rounded-xl overflow-hidden bg-zinc-950 border border-slate-700/80 flex items-center justify-center shrink-0",
+                  isVertical ? "w-full" : "w-[160px]"
+                )}
+              >
+                {isCallScreenSharing ? (
+                  <LocalVideoFeed stream={screenMediaStream} />
+                ) : isCallCameraEnabled ? (
+                  <LocalVideoFeed stream={localMediaStream} />
+                ) : (
+                  <div className="flex flex-col items-center gap-1">
+                    <div className="h-9 w-9 rounded-full bg-emerald-500/15 border border-emerald-500/25 overflow-hidden flex items-center justify-center text-emerald-400 font-bold text-xs">
+                      {userProfile?.getPersonDetailsDto?.imageUrl ? (
+                        <AuthImg src={getFullImageUrl(userProfile.getPersonDetailsDto.imageUrl)} alt="You" className="h-full w-full object-cover" />
+                      ) : (
+                        <span>{userProfile?.getPersonDetailsDto?.firstName ? userProfile.getPersonDetailsDto.firstName[0] : "Y"}</span>
+                      )}
+                    </div>
+                  </div>
+                )}
+                <div className="absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-md bg-black/70 backdrop-blur-sm px-1.5 py-0.5 text-[9px] font-bold text-white border border-white/10">
+                  <span>{isCallScreenSharing ? "Screen" : "You"}</span>
+                  {isCallMuted && <MicOff className="h-2.5 w-2.5 text-rose-400" />}
+                </div>
+              </div>
+
+              {/* Remote Participant Tracks */}
+              {trackParticipants.map(p => {
+                const remoteStream = remoteStreams[p.personId];
+                const hasVideoTrack = remoteStream && remoteStream.getVideoTracks().some(t => t.enabled && t.readyState === 'live');
+                const isConnected = (p.status ?? CallParticipantStatus.Ringing) === CallParticipantStatus.Connected;
+
+                return (
+                  <div
+                    key={`dock-track-${p.personId}`}
+                    className={cn(
+                      "relative aspect-video rounded-xl overflow-hidden bg-zinc-950 border flex items-center justify-center shrink-0",
+                      isVertical ? "w-full" : "w-[160px]",
+                      isConnected ? "border-emerald-500/40" : "border-amber-500/40"
+                    )}
+                  >
+                    {remoteStream && hasVideoTrack ? (
+                      <RemoteVideoFeed stream={remoteStream} />
+                    ) : (
+                      <div className="flex flex-col items-center gap-1 p-1.5">
+                        <div className="h-9 w-9 rounded-full bg-slate-800 border border-slate-700/70 overflow-hidden flex items-center justify-center text-xs font-bold text-slate-300">
+                          {p.profileImage ? (
+                            <AuthImg src={getFullImageUrl(p.profileImage)} alt={p.fullName} className="h-full w-full object-cover" />
+                          ) : (
+                            <span>{p.fullName ? p.fullName[0] : "P"}</span>
+                          )}
+                        </div>
+                        {!isConnected && (
+                          <span className="text-[8px] font-bold uppercase tracking-wider text-amber-400">Connecting...</span>
+                        )}
+                      </div>
+                    )}
+                    <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1">
+                      <span className="truncate max-w-[120px] rounded-md bg-black/70 backdrop-blur-sm px-1.5 py-0.5 text-[9px] font-bold text-white border border-white/10">
+                        {p.fullName || "User"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Quick Call Controls */}
+            <div
+              className={cn(
+                "flex items-center justify-center gap-1.5 bg-zinc-950/75 border-slate-700/70 shrink-0",
+                isVertical
+                  ? "flex-row px-2.5 py-2 border-t w-full"
+                  : "flex-col px-2 py-2.5 border-l self-stretch"
+              )}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={handleToggleCallMicrophone}
+                className={cn(
+                  "h-7 w-7 rounded-full border-none p-0 flex items-center justify-center",
+                  isCallMuted
+                    ? "bg-rose-500/20 text-rose-400 hover:bg-rose-500/30"
+                    : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                )}
+                title={isCallMuted ? "Unmute Microphone" : "Mute Microphone"}
+              >
+                {isCallMuted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={handleToggleCallCamera}
+                className={cn(
+                  "h-7 w-7 rounded-full border-none p-0 flex items-center justify-center",
+                  !isCallCameraEnabled
+                    ? "bg-rose-500/20 text-rose-400 hover:bg-rose-500/30"
+                    : "bg-slate-800 text-slate-200 hover:bg-slate-700"
+                )}
+                title={isCallCameraEnabled ? "Turn Camera Off" : "Turn Camera On"}
+              >
+                {isCallCameraEnabled ? <Video className="h-3.5 w-3.5" /> : <VideoOff className="h-3.5 w-3.5" />}
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                onClick={handleTerminateCall}
+                className="h-7 w-7 rounded-full border-none bg-red-600 dark:bg-red-600 hover:bg-red-700 dark:hover:bg-red-700 text-white p-0 flex items-center justify-center"
+                title="End Call"
+              >
+                <Phone className="h-3.5 w-3.5 fill-current text-white rotate-[135deg]" />
+              </Button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {activeCall && !isCallModalOpen && isCallActive(activeCall) && !(activeCall.type === CallType.Video && activeCall.status === CallStatus.Connected) && (
         <div 
           onClick={() => setIsCallModalOpen(true)}
           className="fixed bottom-24 right-6 z-[10000] bg-zinc-950/95 backdrop-blur-md text-white border border-slate-700/80 rounded-2xl shadow-2xl p-3 flex items-center gap-3 animate-in slide-in-from-bottom duration-300 pointer-events-auto cursor-pointer hover:bg-slate-800/95 transition-all group shadow-[0_0_15px_rgba(16,185,129,0.2)]"
