@@ -393,6 +393,40 @@ const toast: typeof sonnerToast = Object.assign(
   }
 );
 
+const MAX_TRAY_NOTIFICATIONS = 100;
+
+type TrayNotificationItem =
+  | { id: string; kind: 'message'; receivedAtMs: number; message: MessageDto }
+  | { id: string; kind: 'device'; receivedAtMs: number; session: GetDeviceSessionDto }
+  | {
+      id: string;
+      kind: 'call';
+      receivedAtMs: number;
+      timestampUtc: string;
+      callId?: number;
+      chatId?: number;
+      chatName: string;
+      callType: CallType;
+      statusLabel: string;
+      description?: string;
+      level: TrayToastLevel;
+    }
+  | {
+      id: string;
+      kind: 'facility';
+      receivedAtMs: number;
+      timestampUtc: string;
+      category: string;
+      title: string;
+      description?: string;
+      level: TrayToastLevel;
+      targetView?: string;
+    };
+
+function makeTrayNotificationId(): string {
+  return `tray-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
 function inferFacilityNotificationMeta(title: string, description?: string): {
   category: string;
   targetView?: string;
@@ -4088,7 +4122,9 @@ export default function App() {
       setHasLoadedDeviceSessions(false);
       setPendingDeviceVerifications([]);
       setIsNotificationTrayOpen(false);
-      setLastTrayNotification(null);
+      setTrayNotifications([]);
+      setExpandedTrayNotificationId(null);
+      setSelectedTrayNotificationDetail(null);
       setHasUnreadTrayNotification(false);
       preloadedChatMessageIdsRef.current.clear();
       setProfileSectionTab('account');
@@ -4219,7 +4255,9 @@ export default function App() {
     setHasLoadedDeviceSessions(false);
     setPendingDeviceVerifications([]);
     setIsNotificationTrayOpen(false);
-    setLastTrayNotification(null);
+    setTrayNotifications([]);
+    setExpandedTrayNotificationId(null);
+    setSelectedTrayNotificationDetail(null);
     setHasUnreadTrayNotification(false);
     preloadedChatMessageIdsRef.current.clear();
     setProfileSectionTab('account');
@@ -5361,6 +5399,7 @@ export default function App() {
           .catch(err => { console.error("Failed to load persons", err); setAllUsers([]); })
           .finally(() => setLoadingViews(prev => ({ ...prev, 'all-users': false, 'manage-users': false })));
       }
+      void fetchDeviceSessions(isOwner);
     }
 
     // 3. Hardware Page
@@ -7574,36 +7613,54 @@ export default function App() {
   }, [isChatModalOpen]);
   const [chatPopups, setChatPopups] = React.useState<MessageDto[]>([]);
   const [isNotificationTrayOpen, setIsNotificationTrayOpen] = React.useState(false);
-  const [lastTrayNotification, setLastTrayNotification] = React.useState<
-    | { kind: 'message'; receivedAtMs: number; message: MessageDto }
-    | { kind: 'device'; receivedAtMs: number; session: GetDeviceSessionDto }
-    | {
-        kind: 'call';
-        receivedAtMs: number;
-        timestampUtc: string;
-        callId?: number;
-        chatId?: number;
-        chatName: string;
-        callType: CallType;
-        statusLabel: string;
-        description?: string;
-        level: TrayToastLevel;
-      }
-    | {
-        kind: 'facility';
-        receivedAtMs: number;
-        timestampUtc: string;
-        category: string;
-        title: string;
-        description?: string;
-        level: TrayToastLevel;
-        targetView?: string;
-      }
-    | null
-  >(null);
+  const [trayNotifications, setTrayNotifications] = React.useState<TrayNotificationItem[]>([]);
+  const [expandedTrayNotificationId, setExpandedTrayNotificationId] = React.useState<string | null>(null);
+  const [selectedTrayNotificationDetail, setSelectedTrayNotificationDetail] = React.useState<TrayNotificationItem | null>(null);
   const [hasUnreadTrayNotification, setHasUnreadTrayNotification] = React.useState(false);
   const [trayDeviceActionBusy, setTrayDeviceActionBusy] = React.useState<'accept' | 'revoke' | null>(null);
   const lastRichTrayAtRef = React.useRef<number>(0);
+  const notificationTrayRef = React.useRef<HTMLDivElement>(null);
+
+  React.useEffect(() => {
+    if (!isNotificationTrayOpen) return;
+    const handleOutsidePointerDown = (event: MouseEvent | TouchEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (notificationTrayRef.current && notificationTrayRef.current.contains(target)) {
+        return;
+      }
+      if (target.closest('[role="dialog"]')) {
+        return;
+      }
+      setIsNotificationTrayOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsidePointerDown);
+    document.addEventListener('touchstart', handleOutsidePointerDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsidePointerDown);
+      document.removeEventListener('touchstart', handleOutsidePointerDown);
+    };
+  }, [isNotificationTrayOpen]);
+
+  const pushTrayNotification = React.useCallback((item: TrayNotificationItem) => {
+    setTrayNotifications(prev => {
+      let next = prev;
+      if (item.kind === 'device' && item.session.sessionId) {
+        next = prev.filter(n => !(n.kind === 'device' && n.session.sessionId === item.session.sessionId));
+      } else if (item.kind === 'message' && item.message.id !== undefined && item.message.id !== null) {
+        next = prev.filter(n => !(n.kind === 'message' && n.message.id === item.message.id));
+      }
+      return [item, ...next].slice(0, MAX_TRAY_NOTIFICATIONS);
+    });
+    setHasUnreadTrayNotification(true);
+  }, []);
+
+  const handleClearAllTrayNotifications = React.useCallback(() => {
+    setTrayNotifications([]);
+    setExpandedTrayNotificationId(null);
+    setSelectedTrayNotificationDetail(null);
+    setHasUnreadTrayNotification(false);
+  }, []);
 
   const pushCallTrayNotification = React.useCallback((payload: {
     callId?: number;
@@ -7616,7 +7673,8 @@ export default function App() {
     timestampUtc?: string;
   }) => {
     lastRichTrayAtRef.current = Date.now();
-    setLastTrayNotification({
+    pushTrayNotification({
+      id: makeTrayNotificationId(),
       kind: 'call',
       receivedAtMs: Date.now(),
       timestampUtc: payload.timestampUtc || new Date().toISOString(),
@@ -7628,8 +7686,7 @@ export default function App() {
       description: payload.description,
       level: payload.level,
     });
-    setHasUnreadTrayNotification(true);
-  }, []);
+  }, [pushTrayNotification]);
 
   const pushFacilityTrayNotification = React.useCallback((payload: {
     category: string;
@@ -7639,7 +7696,8 @@ export default function App() {
     targetView?: string;
     timestampUtc?: string;
   }) => {
-    setLastTrayNotification({
+    pushTrayNotification({
+      id: makeTrayNotificationId(),
       kind: 'facility',
       receivedAtMs: Date.now(),
       timestampUtc: payload.timestampUtc || new Date().toISOString(),
@@ -7649,8 +7707,7 @@ export default function App() {
       level: payload.level || 'info',
       targetView: payload.targetView,
     });
-    setHasUnreadTrayNotification(true);
-  }, []);
+  }, [pushTrayNotification]);
 
   React.useEffect(() => {
     onTrayToastListener = (event: TrayToastEvent) => {
@@ -9651,12 +9708,12 @@ export default function App() {
         return [...prev, dto];
       });
       lastRichTrayAtRef.current = Date.now();
-      setLastTrayNotification({
+      pushTrayNotification({
+        id: makeTrayNotificationId(),
         kind: 'device',
         receivedAtMs: Date.now(),
         session: dto,
       });
-      setHasUnreadTrayNotification(true);
 
       if (
         isNewAlert &&
@@ -9908,12 +9965,12 @@ export default function App() {
             ...msg,
             sentAt: msg.sentAt || (msg as any).createdAt || new Date().toISOString(),
           };
-          setLastTrayNotification({
+          pushTrayNotification({
+            id: makeTrayNotificationId(),
             kind: 'message',
             receivedAtMs: Date.now(),
             message: popupMsg,
           });
-          setHasUnreadTrayNotification(true);
           setChatPopups(p => {
             if (p.some(m => m.id === popupMsg.id)) return p;
             return [...p, popupMsg];
@@ -14947,7 +15004,7 @@ export default function App() {
               return (
                 <Card 
                   key={cat.id} 
-                  className="group cursor-pointer overflow-hidden transition-all hover:shadow-lg hover:border-primary/50"
+                  className="group cursor-pointer overflow-hidden transform-gpu will-change-transform transition-[transform,box-shadow,border-color,background-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/50"
                   onClick={() => setActiveView(cat.id)}
                 >
                   <CardContent className="p-6">
@@ -15539,7 +15596,7 @@ export default function App() {
                   (filteredContacts || []).map(contact => (
                     <Card 
                       key={contact.id} 
-                      className="overflow-hidden cursor-pointer hover:shadow-md transition-shadow"
+                      className="overflow-hidden cursor-pointer transform-gpu will-change-transform transition-[transform,box-shadow,border-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/40"
                       onClick={() => { setViewingContact(contact); setIsViewContactOpen(true); }}
                     >
                       <CardHeader className="pb-2">
@@ -16328,33 +16385,51 @@ export default function App() {
                 .map(person => {
                 const details = person.getPersonDetailsDto;
                 const user = person.getUserDto;
+                const isUserTrusted = deviceSessions.some(session => {
+                  const matchesPerson =
+                    session.personId === person.id ||
+                    (person.personId !== undefined && person.personId !== null && String(session.personId) === String(person.personId)) ||
+                    (user?.personId !== undefined && user?.personId !== null && session.personId === user.personId);
+                  return matchesPerson && Boolean(session.isTrusted && !session.isRevoked);
+                });
                 return (
                   <Card 
                     key={person.id} 
-                    className={`p-4 flex items-center justify-between group border border-slate-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 text-foreground hover:shadow-md hover:border-primary/50 transition-all cursor-pointer ${person.disabled ? 'opacity-50 grayscale' : ''}`}
+                    className={`p-4 flex items-center justify-between group border border-slate-200 dark:border-zinc-800 shadow-sm bg-white dark:bg-zinc-950 text-foreground transform-gpu will-change-transform transition-[transform,box-shadow,border-color,background-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/50 cursor-pointer ${person.disabled ? 'opacity-50 grayscale' : ''}`}
                     onClick={() => {
                       setViewingPerson(person);
                       setIsViewPersonDetailsOpen(true);
                     }}
                   >
                     <div className="flex items-center gap-4">
-                      <div className="h-12 w-12 rounded-full overflow-hidden bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center font-bold text-sm shrink-0">
-                        {details?.imageUrl ? (
-                          <AuthImg 
-                            src={getFullImageUrl(details.imageUrl)} 
-                            alt={`${details.firstName} ${details.lastName}`} 
-                            className="h-full w-full object-cover" 
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).style.display = 'none';
-                              const parent = (e.target as HTMLImageElement).parentElement;
-                              if (parent) {
-                                parent.innerHTML = `<span class="font-bold text-sm text-slate-700">${getInitials(details?.firstName, details?.lastName)}</span>`;
-                              }
-                            }}
-                          />
-                        ) : (
-                          <span>{getInitials(details?.firstName, details?.lastName)}</span>
+                      <div className="relative h-12 w-12 shrink-0">
+                        <div className="h-12 w-12 rounded-full overflow-hidden bg-slate-100 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-300 flex items-center justify-center font-bold text-sm">
+                          {details?.imageUrl ? (
+                            <AuthImg 
+                              src={getFullImageUrl(details.imageUrl)} 
+                              alt={`${details.firstName} ${details.lastName}`} 
+                              className="h-full w-full object-cover" 
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).style.display = 'none';
+                                const parent = (e.target as HTMLImageElement).parentElement;
+                                if (parent) {
+                                  parent.innerHTML = `<span class="font-bold text-sm text-slate-700">${getInitials(details?.firstName, details?.lastName)}</span>`;
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span>{getInitials(details?.firstName, details?.lastName)}</span>
+                          )}
+                        </div>
+                        {isUserTrusted && (
+                          <span
+                            title="Trusted"
+                            aria-label="Trusted user"
+                            className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white ring-2 ring-white dark:ring-zinc-950 shadow-sm"
+                          >
+                            <ShieldCheck className="h-3 w-3" />
+                          </span>
                         )}
                       </div>
                       <div>
@@ -16441,7 +16516,7 @@ export default function App() {
                   return (
                     <Card 
                       key={room.id}
-                      className="p-6 hover:bg-accent transition-all cursor-pointer group relative overflow-hidden dark:bg-zinc-950 dark:border-zinc-800"
+                      className="p-6 hover:bg-accent transform-gpu will-change-transform transition-[transform,box-shadow,background-color,border-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/40 cursor-pointer group relative overflow-hidden dark:bg-zinc-950 dark:border-zinc-800"
                       onClick={() => setSelectedUserRoomId(room.id)}
                     >
                       <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
@@ -16925,7 +17000,7 @@ export default function App() {
                 return (
                   <Card 
                     key={room.id} 
-                    className="p-6 border border-slate-200 shadow-sm hover:bg-accent transition-all cursor-pointer group relative overflow-hidden"
+                    className="p-6 border border-slate-200 shadow-sm hover:bg-accent transform-gpu will-change-transform transition-[transform,box-shadow,background-color,border-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/40 cursor-pointer group relative overflow-hidden"
                     onClick={() => setActiveView(`room-${room.id}`)}
                   >
                     <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
@@ -17046,7 +17121,7 @@ export default function App() {
               (filteredActions || []).map(action => (
                 <Card 
                   key={action.id} 
-                  className="p-6 flex flex-col gap-4 hover:shadow-md transition-all cursor-pointer group relative overflow-hidden"
+                  className="p-6 flex flex-col gap-4 transform-gpu will-change-transform transition-[transform,box-shadow,border-color,background-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/40 cursor-pointer group relative overflow-hidden"
                   onClick={() => {
                     setSelectedAction(action);
                     setIsViewActionOpen(true);
@@ -17242,7 +17317,7 @@ export default function App() {
                 return (
                   <Card 
                     key={hw.id} 
-                    className="p-6 border border-slate-200 shadow-sm space-y-4 hover:shadow-lg hover:border-primary/50 transition-all cursor-pointer bg-card"
+                    className="p-6 border border-slate-200 shadow-sm space-y-4 transform-gpu will-change-transform transition-[transform,box-shadow,border-color,background-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/50 cursor-pointer bg-card"
                     onClick={() => {
                       setSelectedHardware(hw);
                       setIsHardwareDetailOpen(true);
@@ -17717,7 +17792,7 @@ export default function App() {
                 const activeInRoom = roomDevices.filter(d => d.status === 'on' || d.status === 'active' || d.status === 'unlocked' || d.status === 'open').length;
                 
                 return (
-                  <Card key={room.id} className="border border-slate-200 shadow-sm cursor-pointer overflow-hidden transition-all hover:shadow-md group relative"
+                  <Card key={room.id} className="border border-slate-200 shadow-sm cursor-pointer overflow-hidden transform-gpu will-change-transform transition-[transform,box-shadow,border-color,background-color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary/40 group relative"
                     onClick={() => setActiveView(`room-${room.id}`)}
                   >
                     <Button 
@@ -25820,7 +25895,7 @@ export default function App() {
 
               <div className="space-y-3">
                 {(selectedAction?.getActionStepDtos || []).map((step, idx) => (
-                  <Card key={step.id} className="p-4 bg-muted/30 border-border/50 shadow-sm hover:shadow-md transition-all group rounded-2xl">
+                  <Card key={step.id} className="p-4 bg-muted/30 border-border/50 shadow-sm transform-gpu will-change-transform transition-[transform,box-shadow,border-color] duration-300 ease-out hover:scale-[1.015] hover:shadow-lg dark:hover:shadow-black/40 group rounded-2xl">
                     <div className="flex items-center gap-4">
                       <div className="h-10 w-10 rounded-xl bg-muted flex items-center justify-center font-bold text-muted-foreground shadow-sm transition-colors group-hover:bg-primary/10 group-hover:text-primary">
                         {idx + 1}
@@ -26688,7 +26763,7 @@ export default function App() {
                         <button 
                           key={user.id}
                           onClick={() => startDirectChat(user)}
-                          className="min-w-[200px] flex flex-col items-center p-8 bg-slate-50 dark:bg-zinc-950 rounded-3xl shadow-sm border border-slate-200 dark:border-zinc-800 hover:shadow-md hover:border-primary transition-all shrink-0 group"
+                          className="min-w-[200px] flex flex-col items-center p-8 bg-slate-50 dark:bg-zinc-950 rounded-3xl shadow-sm border border-slate-200 dark:border-zinc-800 transform-gpu will-change-transform transition-[transform,box-shadow,border-color] duration-300 ease-out hover:scale-[1.03] active:scale-[0.99] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 hover:border-primary shrink-0 group"
                         >
                           <div className="h-24 w-24 rounded-full mb-4 shadow-md border-4 border-white dark:border-zinc-800 overflow-hidden bg-slate-100 dark:bg-zinc-800 group-hover:scale-105 transition-transform">
                             {user.getPersonDetailsDto?.imageUrl ? (
@@ -27076,7 +27151,7 @@ export default function App() {
                             return (
                               <div 
                                 key={log.id ? `call-log-${log.id}` : `call-log-${log.callId || index}-${log.startedAt}-${index}`} 
-                                className="flex items-center justify-between p-4 rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-emerald-200 dark:hover:border-emerald-800 transition-all shadow-xs hover:shadow-md group text-left"
+                                className="flex items-center justify-between p-4 rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-950 hover:border-emerald-200 dark:hover:border-emerald-800 transform-gpu will-change-transform transition-[transform,box-shadow,border-color] duration-300 ease-out hover:scale-[1.01] shadow-xs hover:shadow-lg dark:hover:shadow-black/40 group text-left"
                               >
                                 <div className="flex items-center gap-3.5">
                                   {/* Chat Avatar */}
@@ -27500,15 +27575,32 @@ export default function App() {
                            const chat = (chats || []).find(c => c.id === activeChatId);
                            const currentMessages = chatMessages.filter(m => 
                             m.chatId === activeChatId && 
-                            (!messageSearchQuery || m.content?.toLowerCase().includes(messageSearchQuery.toLowerCase()))).sort((a, b) => new Date(a.sentAt || 0).getTime() - new Date(b.sentAt || 0).getTime()
+                            (!messageSearchQuery || m.content?.toLowerCase().includes(messageSearchQuery.toLowerCase()))).sort((a, b) => parseUtcTimestampOrNow(a.sentAt) - parseUtcTimestampOrNow(b.sentAt)
                           );
+
+                           const searchLower = messageSearchQuery.trim().toLowerCase();
+                           const seenCallKeys = new Set<string>();
+                           const chatCallLogs = (callLogs || []).filter(log => {
+                             if (log.chatId !== activeChatId) return false;
+                             const dedupeKey = log.callId !== undefined && log.callId !== null
+                               ? `call-${log.callId}`
+                               : log.id !== undefined && log.id !== null
+                                 ? `log-${log.id}`
+                                 : `ts-${log.startedAt}-${log.callerPersonId}`;
+                             if (seenCallKeys.has(dedupeKey)) return false;
+                             seenCallKeys.add(dedupeKey);
+                             if (!searchLower) return true;
+                             const st = getUserCallStatus(log, userProfile?.id);
+                             const typeText = log.type === CallType.Video ? 'video call' : 'voice call';
+                             return `${typeText} ${st} ${log.duration || ''}`.toLowerCase().includes(searchLower);
+                           });
 
                           const unreadStartIndex = currentMessages.length - activeChatUnreadCount;
                           const unreadBoundaryMessageId = (activeChatUnreadCount > 0 && unreadStartIndex >= 0 && unreadStartIndex < currentMessages.length) 
                             ? currentMessages[unreadStartIndex].id 
                             : null;
 
-                          if (isPagingLoading && currentMessages.length === 0) {
+                          if (isPagingLoading && currentMessages.length === 0 && chatCallLogs.length === 0) {
                             return (
                               <div className="py-12">
                                 <ThreeDotsLoading label="Loading messages..." />
@@ -27516,7 +27608,7 @@ export default function App() {
                             );
                           }
 
-                          if (currentMessages.length === 0) {
+                          if (currentMessages.length === 0 && chatCallLogs.length === 0) {
                             return (
                               <div className="flex flex-col items-center justify-center py-20 text-[#667781] dark:text-zinc-400">
                                 <p className="text-sm font-medium">No messages found.</p>
@@ -27524,19 +27616,36 @@ export default function App() {
                             );
                           }
 
+                          type ChatTimelineItem =
+                            | { kind: 'message'; timestampMs: number; message: MessageDto }
+                            | { kind: 'call'; timestampMs: number; log: CallLogDto };
+
+                          const timelineItems: ChatTimelineItem[] = [
+                            ...currentMessages.map((msg) => ({
+                              kind: 'message' as const,
+                              timestampMs: parseUtcTimestampOrNow(msg.sentAt),
+                              message: msg,
+                            })),
+                            ...chatCallLogs.map((log) => ({
+                              kind: 'call' as const,
+                              timestampMs: parseUtcTimestampOrNow(log.startedAt),
+                              log,
+                            })),
+                          ].sort((a, b) => a.timestampMs - b.timestampMs);
+
                           return (
                             <>
                               <PullToRefresh onRefresh={async () => { await loadMoreMessages(); }} pullingContent={<div className="text-center p-4 text-xs font-bold text-[#54656f] uppercase tracking-widest"><Loader2 className="h-4 w-4 animate-spin mx-auto mb-1" /> Pull to load older messages</div>} refreshingContent={<div className="text-center p-4 text-xs font-bold text-primary uppercase tracking-widest"><Loader2 className="h-4 w-4 animate-spin mx-auto mb-1" /> Loading...</div>}>
 
                               {(() => {
-                                const groupedMessages: { label: string; messages: MessageDto[] }[] = [];
-                                (currentMessages || []).forEach(msg => {
-                                  const label = getMessageDateLabel(new Date(msg.sentAt));
+                                const groupedMessages: { label: string; messages: ChatTimelineItem[] }[] = [];
+                                timelineItems.forEach(item => {
+                                  const label = getMessageDateLabel(new Date(item.timestampMs));
                                   const lastGroup = groupedMessages[groupedMessages.length - 1];
                                   if (lastGroup && lastGroup.label === label) {
-                                    lastGroup.messages.push(msg);
+                                    lastGroup.messages.push(item);
                                   } else {
-                                    groupedMessages.push({ label, messages: [msg] });
+                                    groupedMessages.push({ label, messages: [item] });
                                   }
                                 });
 
@@ -27545,7 +27654,112 @@ export default function App() {
                                     <div className="flex justify-center my-6">
                                       <span className="bg-[#fff] shadow-sm px-3 py-1 rounded-lg text-[11px] font-bold text-[#54656f] uppercase tracking-wider">{group.label}</span>
                                     </div>
-                                    {group.messages.map((msg, idx) => {
+                                    {group.messages.map((item, idx) => {
+                                      if (item.kind === 'call') {
+                                        const log = item.log;
+                                        const userStatus = getUserCallStatus(log, userProfile?.id);
+                                        const isVideo = log.type === CallType.Video;
+                                        const isOutgoingCall = log.callerPersonId !== undefined && log.callerPersonId !== null && userProfile?.id !== undefined && userProfile?.id !== null
+                                          ? log.callerPersonId.toString() === userProfile.id.toString()
+                                          : !log.isIncoming;
+                                        const isActiveCallLog = (log.status === CallStatus.Ringing || log.status === CallStatus.Connected) && !log.endedAt && userStatus !== 'missed';
+                                        const isMissedCall = userStatus === 'missed';
+                                        const isRejectedCall = userStatus === 'rejected';
+                                        const callTypeLabel = isVideo ? 'video call' : 'voice call';
+                                        const callTitle = isActiveCallLog
+                                          ? `Ongoing ${callTypeLabel}`
+                                          : isMissedCall
+                                            ? `Missed ${callTypeLabel}`
+                                            : isRejectedCall
+                                              ? `Declined ${callTypeLabel}`
+                                              : userStatus === 'received'
+                                                ? `Incoming ${callTypeLabel}`
+                                                : `Outgoing ${callTypeLabel}`;
+                                        const callSubtitle = isActiveCallLog
+                                          ? `Active · ${formatCallDuration(log.startedAt, new Date(liveTimestamp), log.answeredAt)}`
+                                          : isMissedCall
+                                            ? 'No answer'
+                                            : isRejectedCall
+                                              ? 'Declined'
+                                              : (log.duration || formatCallDuration(log.startedAt, log.endedAt || log.startedAt, log.answeredAt));
+                                        const callerUser = (allUsers || []).find(
+                                          u => u.id?.toString() === log.callerPersonId?.toString() || u.getUserDto?.personId?.toString() === log.callerPersonId?.toString()
+                                        );
+                                        const callerName = callerUser
+                                          ? (`${callerUser.getPersonDetailsDto?.firstName || ''} ${callerUser.getPersonDetailsDto?.lastName || ''}`.trim() || callerUser.getUserDto?.userName || `User ${log.callerPersonId}`)
+                                          : (appNamesDetailList?.personIdNames || []).find(p => p.id?.toString() === log.callerPersonId?.toString())?.name;
+
+                                        return (
+                                          <motion.div
+                                            key={log.id ? `chat-call-${log.id}` : `chat-call-${log.callId || idx}-${log.startedAt}-${idx}`}
+                                            initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                                            animate={{ opacity: 1, y: 0, scale: 1 }}
+                                            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1], delay: Math.min(idx * 0.01, 0.2) }}
+                                            className={cn("flex w-full mb-1", isOutgoingCall ? "justify-end" : "justify-start")}
+                                          >
+                                            <div
+                                              className={cn(
+                                                "relative max-w-[85%] lg:max-w-[70%] xl:max-w-[60%] min-w-[210px] px-3 py-2 rounded-xl shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] select-none",
+                                                isOutgoingCall
+                                                  ? "bg-[#d9fdd3] dark:bg-[#005c4b] rounded-tr-none ml-4 text-[#111b21] dark:text-[#e9edef]"
+                                                  : "bg-white dark:bg-[#202c33] rounded-tl-none mr-4 text-[#111b21] dark:text-[#e9edef]"
+                                              )}
+                                            >
+                                              {chat?.isGroup && !isOutgoingCall && callerName && (
+                                                <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 mb-1 truncate">
+                                                  {callerName}
+                                                </p>
+                                              )}
+                                              <div className="flex items-center gap-3 pr-1">
+                                                <div
+                                                  className={cn(
+                                                    "h-9 w-9 rounded-full flex items-center justify-center shrink-0",
+                                                    isMissedCall
+                                                      ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                                      : isRejectedCall
+                                                        ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                                        : isActiveCallLog
+                                                          ? "bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 animate-pulse"
+                                                          : userStatus === 'received'
+                                                            ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                                                            : "bg-blue-500/15 text-blue-600 dark:text-blue-400"
+                                                  )}
+                                                >
+                                                  {isMissedCall || isRejectedCall ? (
+                                                    isVideo ? <VideoOff className="h-4 w-4" /> : <PhoneOff className="h-4 w-4" />
+                                                  ) : isVideo ? (
+                                                    <Video className="h-4 w-4" />
+                                                  ) : userStatus === 'received' ? (
+                                                    <PhoneIncoming className="h-4 w-4" />
+                                                  ) : isOutgoingCall ? (
+                                                    <PhoneOutgoing className="h-4 w-4" />
+                                                  ) : (
+                                                    <Phone className="h-4 w-4" />
+                                                  )}
+                                                </div>
+                                                <div className="min-w-0 flex-1">
+                                                  <p className={cn(
+                                                    "text-[13px] font-semibold leading-tight truncate",
+                                                    isMissedCall && "text-rose-600 dark:text-rose-400"
+                                                  )}>
+                                                    {callTitle}
+                                                  </p>
+                                                  <div className="flex items-center justify-between gap-3 mt-0.5">
+                                                    <span className="text-[11px] text-[#54656f] dark:text-zinc-300/80 font-medium truncate">
+                                                      {callSubtitle}
+                                                    </span>
+                                                    <span className="text-[10px] text-[#667781] dark:text-zinc-300/75 tabular-nums whitespace-nowrap shrink-0">
+                                                      {formatUtcClock(log.startedAt)}
+                                                    </span>
+                                                  </div>
+                                                </div>
+                                              </div>
+                                            </div>
+                                          </motion.div>
+                                        );
+                                      }
+
+                                      const msg = item.message;
                                       const isMe = msg.senderPersonId?.toString() === userProfile?.id?.toString();
                                       const isTextType = msg.type === MessageType.Text || String(msg.type) === "0" || String(msg.type).toLowerCase() === "text" || !msg.attachments || msg.attachments.length === 0;
                                       const isImageType = (msg.type === MessageType.Image || String(msg.type) === "1" || String(msg.type).toLowerCase() === "image") && msg.attachments && msg.attachments.length > 0;
@@ -28739,7 +28953,7 @@ export default function App() {
                         <button 
                           key={user.id}
                           onClick={() => startDirectChat(user)}
-                          className="bg-white dark:bg-zinc-900 p-2 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm hover:shadow-md hover:border-primary/20 transition-all group flex flex-col items-center gap-2 w-24"
+                          className="bg-white dark:bg-zinc-900 p-2 rounded-2xl border border-slate-100 dark:border-zinc-800 shadow-sm transform-gpu will-change-transform transition-[transform,box-shadow,border-color] duration-300 ease-out hover:scale-[1.04] active:scale-[0.98] hover:shadow-lg dark:hover:shadow-black/40 hover:border-primary/20 group flex flex-col items-center gap-2 w-24"
                         >
                           <div className="h-10 w-10 rounded-full overflow-hidden border border-slate-50 dark:border-zinc-800 flex items-center justify-center bg-primary/10 text-primary font-bold">
                             {user.getPersonDetailsDto.imageUrl ? (
@@ -30949,7 +31163,10 @@ export default function App() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <div className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-3 pointer-events-none items-end w-[calc(100vw-3rem)] max-w-[340px]">
+      <div
+        ref={notificationTrayRef}
+        className="fixed bottom-6 right-6 z-[9999] flex flex-col gap-3 pointer-events-none items-end w-[calc(100vw-3rem)] max-w-[340px]"
+      >
         <AnimatePresence>
           {(chatPopups || []).map((popup) => {
             const sender = (allUsers || []).find(u => u.id === popup.senderPersonId);
@@ -31051,29 +31268,47 @@ export default function App() {
                 transition: { duration: 0.16, ease: "easeOut" }
               }}
               role="region"
-              aria-label="Most recent notification"
-              className="pointer-events-auto w-full rounded-2xl border border-slate-200 dark:border-zinc-700/90 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-md text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden"
+              aria-label="Recent notifications"
+              className="pointer-events-auto w-full rounded-2xl border border-slate-200/80 dark:border-zinc-700/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden flex flex-col max-h-[65vh]"
             >
-              <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/80 dark:border-zinc-800">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Bell className="h-4 w-4 text-slate-600 dark:text-zinc-300 shrink-0" />
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-zinc-200 truncate">
-                    Latest Notification
+              <div className="grainy-translucent-header flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/70 dark:border-zinc-700/60 shrink-0">
+                <div className="relative z-10 flex items-center gap-2 min-w-0">
+                  <Bell className="h-4 w-4 text-slate-700 dark:text-zinc-200 shrink-0" />
+                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-zinc-100 truncate">
+                    Notifications
                   </span>
+                  {trayNotifications.length > 0 && (
+                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white/60 dark:bg-zinc-800/70 border border-slate-200/70 dark:border-zinc-700/60 px-1.5 text-[10px] font-bold text-slate-700 dark:text-zinc-200 tabular-nums shrink-0">
+                      {trayNotifications.length}
+                    </span>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setIsNotificationTrayOpen(false)}
-                  aria-label="Close notification tray"
-                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:text-zinc-500 dark:hover:text-zinc-200 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                <div className="relative z-10 flex items-center gap-1 shrink-0">
+                  {trayNotifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearAllTrayNotifications}
+                      aria-label="Clear all notifications"
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/15 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      Clear All
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setIsNotificationTrayOpen(false)}
+                    aria-label="Close notification tray"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-900/5 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
-              <div className="p-4">
-                {!lastTrayNotification ? (
-                  <div className="flex flex-col items-center justify-center py-6 text-center gap-2">
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                {trayNotifications.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center py-8 px-4 text-center gap-2">
                     <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-400 dark:text-zinc-500">
                       <Bell className="h-5 w-5" />
                     </div>
@@ -31082,337 +31317,370 @@ export default function App() {
                       Alerts for chats, calls, devices, and facilities will appear here.
                     </p>
                   </div>
-                ) : lastTrayNotification.kind === 'message' ? (() => {
-                  const popup = lastTrayNotification.message;
-                  const sender = (allUsers || []).find(u => u.id === popup.senderPersonId);
-                  const chat = (chats || []).find(c => c.id === popup.chatId);
-                  const isGroup = chat?.isGroup || false;
-                  const displayProfileImg = isGroup
-                    ? (chat?.imageUrl || popup.senderProfileImage || sender?.getPersonDetailsDto?.imageUrl)
-                    : (popup.senderProfileImage || sender?.getPersonDetailsDto?.imageUrl);
-                  const displayName = isGroup
-                    ? (chat?.name || "Group Chat")
-                    : (popup.senderName || (sender?.getPersonDetailsDto ? `${sender.getPersonDetailsDto.firstName || ''} ${sender.getPersonDetailsDto.lastName || ''}`.trim() : (sender ? `User ${sender.id}` : "Unknown")));
-                  const displayInitial = displayName ? displayName.charAt(0).toUpperCase() : 'U';
-                  const fullMessageText = popup.content || popup.text || (popup.audioUrl ? '🎤 Voice Message' : (popup.attachments && popup.attachments.length > 0) ? '📎 Attachment' : 'New Message');
-                  const timeAgo = formatRelativeTime(popup.sentAt || (popup as any).createdAt || lastTrayNotification.receivedAtMs);
+                ) : (
+                  <div className="divide-y divide-slate-200/80 dark:divide-zinc-800/80">
+                    {trayNotifications.map((notif) => {
+                      const isExpanded = expandedTrayNotificationId === notif.id;
+                      const toggleExpanded = () =>
+                        setExpandedTrayNotificationId(prev => (prev === notif.id ? null : notif.id));
 
-                  return (
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-zinc-800 flex items-center justify-center border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 font-bold shrink-0 overflow-hidden">
-                          {displayProfileImg ? (
-                            <AuthImg
-                              src={getFullImageUrl(displayProfileImg)}
-                              alt={displayName}
-                              className="h-full w-full object-cover rounded-full"
-                              referrerPolicy="no-referrer"
-                            />
-                          ) : (
-                            <span className="text-sm font-semibold">{displayInitial}</span>
-                          )}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">{displayName}</p>
-                            {timeAgo && (
-                              <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
-                                {timeAgo}
-                              </span>
-                            )}
-                          </div>
-                          {isGroup && popup.senderName && (
-                            <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 truncate">
-                              {popup.senderName}
-                            </p>
-                          )}
-                          <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1 break-words whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto">
-                            {fullMessageText}
-                          </p>
-                        </div>
-                      </div>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="w-full h-9 text-xs gap-1.5"
-                        onClick={() => {
-                          setActiveChatId(popup.chatId);
-                          setIsChatModalOpen(true);
-                          setIsNotificationTrayOpen(false);
-                        }}
-                      >
-                        <MessageSquare className="h-3.5 w-3.5" />
-                        Open Chat
-                      </Button>
-                    </div>
-                  );
-                })() : lastTrayNotification.kind === 'device' ? (() => {
-                  const baseSession = lastTrayNotification.session;
-                  const liveSession =
-                    pendingDeviceVerifications.find(v => v.sessionId === baseSession.sessionId) ||
-                    deviceSessions.find(s => s.sessionId === baseSession.sessionId) ||
-                    baseSession;
-                  const isPendingAction = Boolean(!liveSession.isTrusted && !liveSession.isRevoked);
-                  const deviceTitle =
-                    liveSession.deviceName ||
-                    liveSession.deviceModel ||
-                    `${liveSession.browserName || 'Browser'} on ${liveSession.operatingSystem || 'Device'}`;
-                  const browserText = [liveSession.browserName, liveSession.browserVersion].filter(Boolean).join(' ');
-                  const matchedUser = (allUsers || []).find(
-                    u => u.id === liveSession.personId || Number((u as any).personId) === liveSession.personId || u.getUserDto?.personId === liveSession.personId
-                  );
-                  const personName = matchedUser
-                    ? (`${matchedUser.getPersonDetailsDto?.firstName || ''} ${matchedUser.getPersonDetailsDto?.lastName || ''}`.trim() || matchedUser.getUserDto?.userName || `User #${liveSession.personId}`)
-                    : (appNamesDetailList?.personIdNames || []).find(p => p.id === liveSession.personId)?.name;
-                  const timeAgo = formatRelativeTime(liveSession.lastSeen || liveSession.createdAt || lastTrayNotification.receivedAtMs);
+                      const getFacilityIcon = (category: string) => {
+                        const catLower = category.toLowerCase();
+                        if (catLower === 'room') return Sofa;
+                        if (catLower === 'section') return LayoutGrid;
+                        if (catLower === 'appliance') return Power;
+                        if (catLower === 'light') return Lightbulb;
+                        if (catLower === 'window') return WindowIcon;
+                        if (catLower === 'utility') return Zap;
+                        if (catLower === 'external') return Radio;
+                        if (catLower === 'door') return Lock;
+                        if (catLower === 'camera') return Camera;
+                        if (catLower === 'action') return Play;
+                        if (catLower === 'hardware') return Cpu;
+                        if (catLower === 'contacts') return Contact;
+                        if (catLower === 'users') return Users;
+                        if (catLower === 'settings') return Settings;
+                        return Bell;
+                      };
 
-                  return (
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-2.5">
-                        <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 shrink-0">
-                          <ShieldAlert className="h-4 w-4" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
-                              High Priority
-                            </span>
-                            {timeAgo && (
-                              <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
-                                {timeAgo}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-sm font-semibold text-slate-900 dark:text-zinc-100 leading-tight truncate">
-                            New Sign-In Detected
-                          </p>
-                          {personName && (
-                            <p className="text-xs text-slate-500 dark:text-zinc-400 truncate mt-0.5">
-                              {personName}
-                            </p>
-                          )}
-                        </div>
-                      </div>
+                      const getToneClasses = (level: TrayToastLevel) =>
+                        level === 'error'
+                          ? "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
+                          : level === 'warning'
+                          ? "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400"
+                          : level === 'success'
+                          ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400"
+                          : "border-slate-300 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-200";
 
-                      <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3 space-y-1.5 text-xs">
-                        <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
-                          <DeviceTypeIcon
-                            deviceType={liveSession.deviceType}
-                            className="h-4 w-4 text-slate-600 dark:text-zinc-300 shrink-0"
-                          />
-                          <span className="truncate">{deviceTitle}</span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-600 dark:text-zinc-400">
-                          {liveSession.deviceType && <span>{liveSession.deviceType}</span>}
-                          {browserText && <span>· {browserText}</span>}
-                          {liveSession.operatingSystem && <span>· {liveSession.operatingSystem}</span>}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400 pt-0.5">
-                          <span className="inline-flex items-center gap-1">
-                            {liveSession.isTrusted && !liveSession.isRevoked ? (
-                              <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
-                            ) : liveSession.isRevoked ? (
-                              <Ban className="h-3 w-3 text-red-600 dark:text-red-400" />
+                      let label = '';
+                      let title = '';
+                      let preview = '';
+                      let timeAgo = '';
+                      let avatarNode: React.ReactNode = null;
+                      let expandedBody: React.ReactNode = null;
+                      let primaryAction: React.ReactNode = null;
+
+                      if (notif.kind === 'message') {
+                        const popup = notif.message;
+                        const sender = (allUsers || []).find(u => u.id === popup.senderPersonId);
+                        const chat = (chats || []).find(c => c.id === popup.chatId);
+                        const isGroup = chat?.isGroup || false;
+                        const displayProfileImg = isGroup
+                          ? (chat?.imageUrl || popup.senderProfileImage || sender?.getPersonDetailsDto?.imageUrl)
+                          : (popup.senderProfileImage || sender?.getPersonDetailsDto?.imageUrl);
+                        const displayName = isGroup
+                          ? (chat?.name || "Group Chat")
+                          : (popup.senderName || (sender?.getPersonDetailsDto ? `${sender.getPersonDetailsDto.firstName || ''} ${sender.getPersonDetailsDto.lastName || ''}`.trim() : (sender ? `User ${sender.id}` : "Unknown")));
+                        const displayInitial = displayName ? displayName.charAt(0).toUpperCase() : 'U';
+                        const fullMessageText = popup.content || popup.text || (popup.audioUrl ? '🎤 Voice Message' : (popup.attachments && popup.attachments.length > 0) ? '📎 Attachment' : 'New Message');
+
+                        label = isGroup ? 'Group Message' : 'Message';
+                        title = displayName;
+                        preview = fullMessageText;
+                        timeAgo = formatRelativeTime(popup.sentAt || (popup as any).createdAt || notif.receivedAtMs);
+                        avatarNode = (
+                          <div className="h-8 w-8 rounded-full bg-slate-100 dark:bg-zinc-800 flex items-center justify-center border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 font-bold shrink-0 overflow-hidden">
+                            {displayProfileImg ? (
+                              <AuthImg
+                                src={getFullImageUrl(displayProfileImg)}
+                                alt={displayName}
+                                className="h-full w-full object-cover rounded-full"
+                                referrerPolicy="no-referrer"
+                              />
                             ) : (
-                              <ShieldAlert className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                              <span className="text-xs font-semibold">{displayInitial}</span>
                             )}
-                            {liveSession.isTrusted && !liveSession.isRevoked ? 'Trusted' : liveSession.isRevoked ? 'Revoked' : 'Unverified'}
-                          </span>
-                          {(liveSession.ipAddress || liveSession.countryCode) && (
-                            <span className="inline-flex items-center gap-1 font-mono">
-                              <Globe className="h-3 w-3" />
-                              {[liveSession.ipAddress, liveSession.countryCode].filter(Boolean).join(' · ')}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {isPendingAction && (
-                        <div className="grid grid-cols-2 gap-2">
+                          </div>
+                        );
+                        expandedBody = (
+                          <div className="space-y-1.5">
+                            {isGroup && popup.senderName && (
+                              <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                {popup.senderName}
+                              </p>
+                            )}
+                            <p className="text-xs text-slate-600 dark:text-zinc-300 break-words whitespace-pre-wrap leading-relaxed line-clamp-4">
+                              {fullMessageText}
+                            </p>
+                          </div>
+                        );
+                        primaryAction = (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
-                            disabled={Boolean(trayDeviceActionBusy)}
-                            onClick={async () => {
-                              setTrayDeviceActionBusy('accept');
-                              try {
-                                const ok = await handleAcceptDeviceSession(liveSession.sessionId);
-                                if (ok) dismissPendingVerification(liveSession.sessionId);
-                              } finally {
-                                setTrayDeviceActionBusy(null);
-                              }
+                            className="h-8 flex-1 text-xs gap-1.5"
+                            onClick={() => {
+                              setActiveChatId(popup.chatId);
+                              setIsChatModalOpen(true);
+                              setIsNotificationTrayOpen(false);
                             }}
-                            className="h-9 gap-1.5 text-xs bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-800 dark:hover:text-emerald-300"
                           >
-                            {trayDeviceActionBusy === 'accept' ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <ShieldCheck className="h-3.5 w-3.5" />
-                            )}
-                            Trust Device
+                            <MessageSquare className="h-3.5 w-3.5" />
+                            Open Chat
                           </Button>
-                          <Button
+                        );
+                      } else if (notif.kind === 'device') {
+                        const baseSession = notif.session;
+                        const liveSession =
+                          pendingDeviceVerifications.find(v => v.sessionId === baseSession.sessionId) ||
+                          deviceSessions.find(s => s.sessionId === baseSession.sessionId) ||
+                          baseSession;
+                        const isPendingAction = Boolean(!liveSession.isTrusted && !liveSession.isRevoked);
+                        const deviceTitle =
+                          liveSession.deviceName ||
+                          liveSession.deviceModel ||
+                          `${liveSession.browserName || 'Browser'} on ${liveSession.operatingSystem || 'Device'}`;
+                        const browserText = [liveSession.browserName, liveSession.browserVersion].filter(Boolean).join(' ');
+                        const matchedUser = (allUsers || []).find(
+                          u => u.id === liveSession.personId || Number((u as any).personId) === liveSession.personId || u.getUserDto?.personId === liveSession.personId
+                        );
+                        const personName = matchedUser
+                          ? (`${matchedUser.getPersonDetailsDto?.firstName || ''} ${matchedUser.getPersonDetailsDto?.lastName || ''}`.trim() || matchedUser.getUserDto?.userName || `User #${liveSession.personId}`)
+                          : (appNamesDetailList?.personIdNames || []).find(p => p.id === liveSession.personId)?.name;
+
+                        label = isPendingAction ? 'High Priority · Device' : 'Device';
+                        title = 'New Sign-In Detected';
+                        preview = [personName, deviceTitle].filter(Boolean).join(' · ');
+                        timeAgo = formatRelativeTime(liveSession.lastSeen || liveSession.createdAt || notif.receivedAtMs);
+                        avatarNode = (
+                          <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 shrink-0">
+                            <ShieldAlert className="h-4 w-4" />
+                          </div>
+                        );
+                        expandedBody = (
+                          <div className="space-y-2">
+                            <div className="rounded-lg border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-2.5 space-y-1 text-xs">
+                              <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-zinc-100">
+                                <DeviceTypeIcon
+                                  deviceType={liveSession.deviceType}
+                                  className="h-3.5 w-3.5 text-slate-600 dark:text-zinc-300 shrink-0"
+                                />
+                                <span className="truncate">{deviceTitle}</span>
+                              </div>
+                              {personName && (
+                                <p className="text-[11px] text-slate-600 dark:text-zinc-400 truncate">{personName}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                                {liveSession.deviceType && <span>{liveSession.deviceType}</span>}
+                                {browserText && <span>· {browserText}</span>}
+                                {liveSession.operatingSystem && <span>· {liveSession.operatingSystem}</span>}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-500 dark:text-zinc-400">
+                                <span className="inline-flex items-center gap-1">
+                                  {liveSession.isTrusted && !liveSession.isRevoked ? (
+                                    <ShieldCheck className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                                  ) : liveSession.isRevoked ? (
+                                    <Ban className="h-3 w-3 text-red-600 dark:text-red-400" />
+                                  ) : (
+                                    <ShieldAlert className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                                  )}
+                                  {liveSession.isTrusted && !liveSession.isRevoked ? 'Trusted' : liveSession.isRevoked ? 'Revoked' : 'Unverified'}
+                                </span>
+                                {(liveSession.ipAddress || liveSession.countryCode) && (
+                                  <span className="inline-flex items-center gap-1 font-mono">
+                                    <Globe className="h-3 w-3" />
+                                    {[liveSession.ipAddress, liveSession.countryCode].filter(Boolean).join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {isPendingAction && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={Boolean(trayDeviceActionBusy)}
+                                  onClick={async () => {
+                                    setTrayDeviceActionBusy('accept');
+                                    try {
+                                      const ok = await handleAcceptDeviceSession(liveSession.sessionId);
+                                      if (ok) dismissPendingVerification(liveSession.sessionId);
+                                    } finally {
+                                      setTrayDeviceActionBusy(null);
+                                    }
+                                  }}
+                                  className="h-8 gap-1 text-[11px] bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15 hover:text-emerald-800 dark:hover:text-emerald-300"
+                                >
+                                  {trayDeviceActionBusy === 'accept' ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <ShieldCheck className="h-3 w-3" />
+                                  )}
+                                  Trust Device
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  disabled={Boolean(trayDeviceActionBusy)}
+                                  onClick={async () => {
+                                    setTrayDeviceActionBusy('revoke');
+                                    try {
+                                      const ok = await handleRevokeDeviceSession(liveSession.sessionId);
+                                      if (ok) dismissPendingVerification(liveSession.sessionId);
+                                    } finally {
+                                      setTrayDeviceActionBusy(null);
+                                    }
+                                  }}
+                                  className="h-8 gap-1 text-[11px] bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300"
+                                >
+                                  {trayDeviceActionBusy === 'revoke' ? (
+                                    <Loader2 className="h-3 w-3 animate-spin" />
+                                  ) : (
+                                    <Ban className="h-3 w-3" />
+                                  )}
+                                  Revoke Device
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      } else if (notif.kind === 'call') {
+                        const isVideo = notif.callType === CallType.Video;
+                        const isMissedOrError = notif.level === 'error' || notif.level === 'warning';
+                        label = isVideo ? 'Video Call' : 'Voice Call';
+                        title = notif.statusLabel;
+                        preview = [notif.chatName, notif.description].filter(Boolean).join(' · ');
+                        timeAgo = formatRelativeTime(notif.timestampUtc || notif.receivedAtMs);
+                        avatarNode = (
+                          <div className={cn(
+                            "flex h-8 w-8 items-center justify-center rounded-lg border shrink-0",
+                            isMissedOrError
+                              ? "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
+                              : "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400"
+                          )}>
+                            {isVideo ? <Video className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
+                          </div>
+                        );
+                        expandedBody = (
+                          <div className="space-y-1 text-xs">
+                            <p className="font-medium text-slate-700 dark:text-zinc-200">{notif.chatName}</p>
+                            {notif.description && (
+                              <p className="text-slate-600 dark:text-zinc-300 break-words leading-relaxed line-clamp-4">
+                                {notif.description}
+                              </p>
+                            )}
+                          </div>
+                        );
+                        if (notif.chatId) {
+                          primaryAction = (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 flex-1 text-xs gap-1.5"
+                              onClick={() => {
+                                setActiveChatId(notif.chatId!);
+                                setIsChatModalOpen(true);
+                                setIsNotificationTrayOpen(false);
+                              }}
+                            >
+                              <MessageSquare className="h-3.5 w-3.5" />
+                              Open Chat
+                            </Button>
+                          );
+                        }
+                      } else {
+                        const FacIcon = getFacilityIcon(notif.category);
+                        label = notif.category;
+                        title = notif.title;
+                        preview = notif.description || notif.category;
+                        timeAgo = formatRelativeTime(notif.timestampUtc || notif.receivedAtMs);
+                        avatarNode = (
+                          <div className={cn("flex h-8 w-8 items-center justify-center rounded-lg border shrink-0", getToneClasses(notif.level))}>
+                            <FacIcon className="h-4 w-4" />
+                          </div>
+                        );
+                        expandedBody = notif.description ? (
+                          <p className="text-xs text-slate-600 dark:text-zinc-300 break-words whitespace-pre-wrap leading-relaxed">
+                            {notif.description}
+                          </p>
+                        ) : (
+                          <p className="text-xs text-slate-500 dark:text-zinc-400">
+                            {notif.category} notification received.
+                          </p>
+                        );
+                      }
+
+                      return (
+                        <div key={notif.id} className="bg-transparent">
+                          <button
                             type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={Boolean(trayDeviceActionBusy)}
-                            onClick={async () => {
-                              setTrayDeviceActionBusy('revoke');
-                              try {
-                                const ok = await handleRevokeDeviceSession(liveSession.sessionId);
-                                if (ok) dismissPendingVerification(liveSession.sessionId);
-                              } finally {
-                                setTrayDeviceActionBusy(null);
-                              }
-                            }}
-                            className="h-9 gap-1.5 text-xs bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15 hover:text-red-700 dark:hover:text-red-300"
+                            onClick={toggleExpanded}
+                            aria-expanded={isExpanded}
+                            className="w-full px-3.5 py-2.5 flex items-start gap-2.5 text-left hover:bg-slate-50 dark:hover:bg-zinc-900/70 transition-colors cursor-pointer"
                           >
-                            {trayDeviceActionBusy === 'revoke' ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Ban className="h-3.5 w-3.5" />
-                            )}
-                            Revoke Device
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })() : lastTrayNotification.kind === 'call' ? (() => {
-                  const callNotif = lastTrayNotification;
-                  const timeAgo = formatRelativeTime(callNotif.timestampUtc || callNotif.receivedAtMs);
-                  const isVideo = callNotif.callType === CallType.Video;
-                  const isMissedOrError = callNotif.level === 'error' || callNotif.level === 'warning';
+                            {avatarNode}
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className={cn(
+                                  "text-[10px] font-bold uppercase tracking-wider truncate",
+                                  notif.kind === 'device'
+                                    ? "text-red-600 dark:text-red-400"
+                                    : "text-slate-500 dark:text-zinc-400"
+                                )}>
+                                  {label}
+                                </span>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {timeAgo && (
+                                    <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 tabular-nums whitespace-nowrap">
+                                      {timeAgo}
+                                    </span>
+                                  )}
+                                  <ChevronDown className={cn(
+                                    "h-3.5 w-3.5 text-slate-400 dark:text-zinc-500 transition-transform duration-200",
+                                    isExpanded && "rotate-180"
+                                  )} />
+                                </div>
+                              </div>
+                              <p className="text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate leading-snug">
+                                {title}
+                              </p>
+                              {!isExpanded && preview && (
+                                <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate mt-0.5">
+                                  {preview}
+                                </p>
+                              )}
+                            </div>
+                          </button>
 
-                  return (
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className={cn(
-                          "flex h-10 w-10 items-center justify-center rounded-xl border shrink-0",
-                          isMissedOrError
-                            ? "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
-                            : "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400"
-                        )}>
-                          {isVideo ? <Video className="h-4 w-4" /> : <Phone className="h-4 w-4" />}
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 truncate">
-                              {isVideo ? 'Video Call' : 'Voice Call'}
-                            </span>
-                            {timeAgo && (
-                              <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
-                                {timeAgo}
-                              </span>
+                          <AnimatePresence initial={false}>
+                            {isExpanded && (
+                              <motion.div
+                                initial={{ height: 0, opacity: 0 }}
+                                animate={{ height: 'auto', opacity: 1 }}
+                                exit={{ height: 0, opacity: 0 }}
+                                transition={{ duration: 0.18, ease: 'easeOut' }}
+                                className="overflow-hidden"
+                              >
+                                <div className="px-3.5 pb-3 pt-1 pl-[3.25rem] space-y-2.5">
+                                  {expandedBody}
+                                  {(notif.kind === 'message' || notif.kind === 'call') && (
+                                    <div className="flex items-center gap-2">
+                                      <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        className="h-8 flex-1 text-xs gap-1.5"
+                                        onClick={() => setSelectedTrayNotificationDetail(notif)}
+                                      >
+                                        <Eye className="h-3.5 w-3.5" />
+                                        View Full Details
+                                      </Button>
+                                      {primaryAction}
+                                    </div>
+                                  )}
+                                </div>
+                              </motion.div>
                             )}
-                          </div>
-                          <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">
-                            {callNotif.statusLabel}
-                          </p>
-                          <p className="text-xs text-slate-600 dark:text-zinc-300 truncate mt-0.5">
-                            {callNotif.chatName}
-                          </p>
-                          {callNotif.description && (
-                            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 break-words">
-                              {callNotif.description}
-                            </p>
-                          )}
+                          </AnimatePresence>
                         </div>
-                      </div>
-                      {callNotif.chatId && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="w-full h-9 text-xs gap-1.5"
-                          onClick={() => {
-                            setActiveChatId(callNotif.chatId!);
-                            setIsChatModalOpen(true);
-                            setIsNotificationTrayOpen(false);
-                          }}
-                        >
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          Open Chat
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })() : (() => {
-                  const facNotif = lastTrayNotification;
-                  const timeAgo = formatRelativeTime(facNotif.timestampUtc || facNotif.receivedAtMs);
-                  const catLower = facNotif.category.toLowerCase();
-                  const FacIcon =
-                    catLower === 'room' ? Sofa :
-                    catLower === 'section' ? LayoutGrid :
-                    catLower === 'appliance' ? Power :
-                    catLower === 'light' ? Lightbulb :
-                    catLower === 'window' ? WindowIcon :
-                    catLower === 'utility' ? Zap :
-                    catLower === 'external' ? Radio :
-                    catLower === 'door' ? Lock :
-                    catLower === 'camera' ? Camera :
-                    catLower === 'action' ? Play :
-                    catLower === 'hardware' ? Cpu :
-                    catLower === 'contacts' ? Contact :
-                    catLower === 'users' ? Users :
-                    catLower === 'settings' ? Settings :
-                    Bell;
-                  const toneClasses =
-                    facNotif.level === 'error'
-                      ? "border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400"
-                      : facNotif.level === 'warning'
-                      ? "border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400"
-                      : facNotif.level === 'success'
-                      ? "border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400"
-                      : "border-slate-300 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-900 text-slate-700 dark:text-zinc-200";
-
-                  return (
-                    <div className="space-y-3">
-                      <div className="flex items-start gap-3">
-                        <div className={cn("flex h-10 w-10 items-center justify-center rounded-xl border shrink-0", toneClasses)}>
-                          <FacIcon className="h-4 w-4" />
-                        </div>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400 truncate">
-                              {facNotif.category}
-                            </span>
-                            {timeAgo && (
-                              <span className="text-[10px] font-medium text-slate-500 dark:text-zinc-400 shrink-0 tabular-nums whitespace-nowrap">
-                                {timeAgo}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-sm font-bold text-slate-900 dark:text-zinc-100 break-words leading-snug">
-                            {facNotif.title}
-                          </p>
-                          {facNotif.description && (
-                            <p className="text-xs text-slate-600 dark:text-zinc-300 mt-1 break-words whitespace-pre-wrap leading-relaxed max-h-36 overflow-y-auto">
-                              {facNotif.description}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      {facNotif.targetView && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="w-full h-9 text-xs gap-1.5"
-                          onClick={() => {
-                            setActiveView(facNotif.targetView!);
-                            setIsNotificationTrayOpen(false);
-                          }}
-                        >
-                          <FacIcon className="h-3.5 w-3.5" />
-                          View {facNotif.category}
-                        </Button>
-                      )}
-                    </div>
-                  );
-                })()}
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </motion.div>
           )}
@@ -31428,9 +31696,9 @@ export default function App() {
                 return next;
               });
             }}
-            aria-label={isNotificationTrayOpen ? "Hide latest notification" : "Show latest notification"}
+            aria-label={isNotificationTrayOpen ? "Hide notifications" : "Show notifications"}
             aria-expanded={isNotificationTrayOpen}
-            title="Latest notification"
+            title="Notifications"
             className="pointer-events-auto relative h-11 w-11 rounded-full border border-slate-300 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-slate-700 dark:text-zinc-200 shadow-xl hover:bg-slate-50 dark:hover:bg-zinc-800 hover:scale-105 active:scale-95 transition-all flex items-center justify-center cursor-pointer"
           >
             <Bell className="h-5 w-5" />
@@ -31438,12 +31706,337 @@ export default function App() {
               <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
                 {pendingDeviceVerifications.length}
               </span>
-            ) : hasUnreadTrayNotification ? (
-              <span className="absolute top-1 right-1 h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-900" />
+            ) : hasUnreadTrayNotification && trayNotifications.length > 0 ? (
+              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
+                {trayNotifications.length > 99 ? '99+' : trayNotifications.length}
+              </span>
             ) : null}
           </button>
         )}
       </div>
+
+      {/* Full Notification Details Modal */}
+      <Dialog
+        open={Boolean(selectedTrayNotificationDetail)}
+        onOpenChange={(open) => {
+          if (!open) setSelectedTrayNotificationDetail(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[500px] bg-white dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100">
+          {selectedTrayNotificationDetail && (() => {
+            const notif = selectedTrayNotificationDetail;
+
+            const renderDetailRow = (rowLabel: string, value?: React.ReactNode) => {
+              if (!value) return null;
+              return (
+                <div className="space-y-0.5">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                    {rowLabel}
+                  </span>
+                  <div className="text-xs font-medium text-slate-900 dark:text-zinc-100 break-words">
+                    {value}
+                  </div>
+                </div>
+              );
+            };
+
+            if (notif.kind === 'message') {
+              const popup = notif.message;
+              const sender = (allUsers || []).find(u => u.id === popup.senderPersonId);
+              const chat = (chats || []).find(c => c.id === popup.chatId);
+              const isGroup = chat?.isGroup || false;
+              const senderLabel = popup.senderName || (sender?.getPersonDetailsDto ? `${sender.getPersonDetailsDto.firstName || ''} ${sender.getPersonDetailsDto.lastName || ''}`.trim() : (sender ? `User ${sender.id}` : 'Unknown'));
+              const chatLabel = isGroup ? (chat?.name || 'Group Chat') : senderLabel;
+              const fullText = popup.content || popup.text || (popup.audioUrl ? '🎤 Voice Message' : (popup.attachments && popup.attachments.length > 0) ? '📎 Attachment' : 'New Message');
+              const rawTime = popup.sentAt || (popup as any).createdAt || notif.receivedAtMs;
+              const formattedUtc = formatUtcDateTime(rawTime);
+
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <MessageSquare className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      {isGroup ? 'Group Message' : 'Message Notification'}
+                    </DialogTitle>
+                    <DialogDescription>
+                      {formatRelativeTime(rawTime)}{formattedUtc ? ` · ${formattedUtc} UTC` : ''}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="space-y-4 py-2">
+                    <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                      {renderDetailRow('Chat', chatLabel)}
+                      {renderDetailRow('Sender', senderLabel)}
+                      {renderDetailRow('Sent (UTC)', formattedUtc ? `${formattedUtc} UTC` : undefined)}
+                      {popup.attachments && popup.attachments.length > 0 && renderDetailRow('Attachments', `${popup.attachments.length} file(s)`)}
+                    </div>
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                        Message
+                      </span>
+                      <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3 text-sm whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                        {fullText}
+                      </div>
+                    </div>
+                  </div>
+                  <DialogFooter className="gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setSelectedTrayNotificationDetail(null)}
+                    >
+                      Close
+                    </Button>
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setActiveChatId(popup.chatId);
+                        setIsChatModalOpen(true);
+                        setSelectedTrayNotificationDetail(null);
+                        setIsNotificationTrayOpen(false);
+                      }}
+                    >
+                      <MessageSquare className="h-4 w-4 mr-1.5" />
+                      Open Chat
+                    </Button>
+                  </DialogFooter>
+                </>
+              );
+            }
+
+            if (notif.kind === 'device') {
+              const baseSession = notif.session;
+              const liveSession =
+                pendingDeviceVerifications.find(v => v.sessionId === baseSession.sessionId) ||
+                deviceSessions.find(s => s.sessionId === baseSession.sessionId) ||
+                baseSession;
+              const isPendingAction = Boolean(!liveSession.isTrusted && !liveSession.isRevoked);
+              const deviceTitle =
+                liveSession.deviceName ||
+                liveSession.deviceModel ||
+                `${liveSession.browserName || 'Browser'} on ${liveSession.operatingSystem || 'Device'}`;
+              const browserText = [liveSession.browserName, liveSession.browserVersion].filter(Boolean).join(' ');
+              const matchedUser = (allUsers || []).find(
+                u => u.id === liveSession.personId || Number((u as any).personId) === liveSession.personId || u.getUserDto?.personId === liveSession.personId
+              );
+              const personName = matchedUser
+                ? (`${matchedUser.getPersonDetailsDto?.firstName || ''} ${matchedUser.getPersonDetailsDto?.lastName || ''}`.trim() || matchedUser.getUserDto?.userName || `User #${liveSession.personId}`)
+                : (appNamesDetailList?.personIdNames || []).find(p => p.id === liveSession.personId)?.name;
+              const statusText = liveSession.isTrusted && !liveSession.isRevoked ? 'Trusted' : liveSession.isRevoked ? 'Revoked' : 'Unverified';
+              const lastSeenUtc = formatUtcDateTime(liveSession.lastSeen || liveSession.createdAt || notif.receivedAtMs);
+              const createdUtc = liveSession.createdAt ? formatUtcDateTime(liveSession.createdAt) : '';
+
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      <ShieldAlert className="h-5 w-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                      New Sign-In Detected
+                    </DialogTitle>
+                    <DialogDescription>
+                      High priority device notification · {formatRelativeTime(liveSession.lastSeen || liveSession.createdAt || notif.receivedAtMs)}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="space-y-4 py-2">
+                    <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                      {renderDetailRow('User', personName)}
+                      {renderDetailRow('Status', statusText)}
+                      {renderDetailRow('Device', deviceTitle)}
+                      {renderDetailRow('Type', liveSession.deviceType)}
+                      {renderDetailRow('Browser', browserText)}
+                      {renderDetailRow('Operating System', liveSession.operatingSystem)}
+                      {renderDetailRow('IP & Region', [liveSession.ipAddress, liveSession.countryCode].filter(Boolean).join(' · ') || undefined)}
+                      {renderDetailRow('Last Seen (UTC)', lastSeenUtc ? `${lastSeenUtc} UTC` : undefined)}
+                      {renderDetailRow('Created (UTC)', createdUtc ? `${createdUtc} UTC` : undefined)}
+                    </div>
+                  </div>
+                  <DialogFooter className="flex-wrap gap-2">
+                    {isPendingAction && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={Boolean(trayDeviceActionBusy)}
+                          onClick={async () => {
+                            setTrayDeviceActionBusy('accept');
+                            try {
+                              const ok = await handleAcceptDeviceSession(liveSession.sessionId);
+                              if (ok) dismissPendingVerification(liveSession.sessionId);
+                            } finally {
+                              setTrayDeviceActionBusy(null);
+                            }
+                          }}
+                          className="gap-1.5 bg-transparent dark:bg-transparent border-emerald-600 dark:border-emerald-500 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 dark:hover:bg-emerald-500/15"
+                        >
+                          {trayDeviceActionBusy === 'accept' ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                          Trust Device
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={Boolean(trayDeviceActionBusy)}
+                          onClick={async () => {
+                            setTrayDeviceActionBusy('revoke');
+                            try {
+                              const ok = await handleRevokeDeviceSession(liveSession.sessionId);
+                              if (ok) dismissPendingVerification(liveSession.sessionId);
+                            } finally {
+                              setTrayDeviceActionBusy(null);
+                            }
+                          }}
+                          className="gap-1.5 bg-transparent dark:bg-transparent border-red-600 dark:border-red-500 text-red-600 dark:text-red-400 hover:bg-red-500/10 dark:hover:bg-red-500/15"
+                        >
+                          {trayDeviceActionBusy === 'revoke' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Ban className="h-4 w-4" />}
+                          Revoke Device
+                        </Button>
+                      </>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setSelectedTrayNotificationDetail(null)}
+                    >
+                      Close
+                    </Button>
+                  </DialogFooter>
+                </>
+              );
+            }
+
+            if (notif.kind === 'call') {
+              const isVideo = notif.callType === CallType.Video;
+              const formattedUtc = formatUtcDateTime(notif.timestampUtc || notif.receivedAtMs);
+
+              return (
+                <>
+                  <DialogHeader>
+                    <DialogTitle className="flex items-center gap-2">
+                      {isVideo ? <Video className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" /> : <Phone className="h-5 w-5 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+                      {notif.statusLabel}
+                    </DialogTitle>
+                    <DialogDescription>
+                      {isVideo ? 'Video Call' : 'Voice Call'} · {formatRelativeTime(notif.timestampUtc || notif.receivedAtMs)}
+                    </DialogDescription>
+                  </DialogHeader>
+                  <div className="space-y-4 py-2">
+                    <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                      {renderDetailRow('Chat', notif.chatName)}
+                      {renderDetailRow('Type', isVideo ? 'Video Call' : 'Voice Call')}
+                      {renderDetailRow('Status', notif.statusLabel)}
+                      {renderDetailRow('Time (UTC)', formattedUtc ? `${formattedUtc} UTC` : undefined)}
+                      {notif.callId !== undefined && renderDetailRow('Call ID', `#${notif.callId}`)}
+                    </div>
+                    {notif.description && (
+                      <div className="space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                          Details
+                        </span>
+                        <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3 text-sm whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                          {notif.description}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <DialogFooter className="gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setSelectedTrayNotificationDetail(null)}
+                    >
+                      Close
+                    </Button>
+                    {notif.chatId && (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setActiveChatId(notif.chatId!);
+                          setIsChatModalOpen(true);
+                          setSelectedTrayNotificationDetail(null);
+                          setIsNotificationTrayOpen(false);
+                        }}
+                      >
+                        <MessageSquare className="h-4 w-4 mr-1.5" />
+                        Open Chat
+                      </Button>
+                    )}
+                  </DialogFooter>
+                </>
+              );
+            }
+
+            const catLower = notif.category.toLowerCase();
+            const FacIcon =
+              catLower === 'room' ? Sofa :
+              catLower === 'section' ? LayoutGrid :
+              catLower === 'appliance' ? Power :
+              catLower === 'light' ? Lightbulb :
+              catLower === 'window' ? WindowIcon :
+              catLower === 'utility' ? Zap :
+              catLower === 'external' ? Radio :
+              catLower === 'door' ? Lock :
+              catLower === 'camera' ? Camera :
+              catLower === 'action' ? Play :
+              catLower === 'hardware' ? Cpu :
+              catLower === 'contacts' ? Contact :
+              catLower === 'users' ? Users :
+              catLower === 'settings' ? Settings :
+              Bell;
+            const formattedUtc = formatUtcDateTime(notif.timestampUtc || notif.receivedAtMs);
+
+            return (
+              <>
+                <DialogHeader>
+                  <DialogTitle className="flex items-center gap-2">
+                    <FacIcon className="h-5 w-5 text-slate-700 dark:text-zinc-200 shrink-0" />
+                    {notif.title}
+                  </DialogTitle>
+                  <DialogDescription>
+                    {notif.category} · {formatRelativeTime(notif.timestampUtc || notif.receivedAtMs)}
+                  </DialogDescription>
+                </DialogHeader>
+                <div className="space-y-4 py-2">
+                  <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/50 p-3">
+                    {renderDetailRow('Category', notif.category)}
+                    {renderDetailRow('Level', notif.level.charAt(0).toUpperCase() + notif.level.slice(1))}
+                    {renderDetailRow('Time (UTC)', formattedUtc ? `${formattedUtc} UTC` : undefined)}
+                  </div>
+                  {notif.description && (
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                        Details
+                      </span>
+                      <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3 text-sm whitespace-pre-wrap break-words max-h-60 overflow-y-auto leading-relaxed">
+                        {notif.description}
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <DialogFooter className="gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setSelectedTrayNotificationDetail(null)}
+                  >
+                    Close
+                  </Button>
+                  {notif.targetView && (
+                    <Button
+                      type="button"
+                      onClick={() => {
+                        setActiveView(notif.targetView!);
+                        setSelectedTrayNotificationDetail(null);
+                        setIsNotificationTrayOpen(false);
+                      }}
+                    >
+                      <FacIcon className="h-4 w-4 mr-1.5" />
+                      View {notif.category}
+                    </Button>
+                  )}
+                </DialogFooter>
+              </>
+            );
+          })()}
+        </DialogContent>
+      </Dialog>
 
       {activeCall && !isCallModalOpen && isCallActive(activeCall) && (
         <div 

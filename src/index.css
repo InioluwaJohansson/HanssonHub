@@ -16,6 +16,30 @@
     -ms-overflow-style: none !important;
     scrollbar-width: none !important;
   }
+  .grainy-translucent-header {
+    position: relative;
+    overflow: hidden;
+    background-color: rgba(255, 255, 255, 0.58);
+    -webkit-backdrop-filter: blur(18px) saturate(150%);
+    backdrop-filter: blur(18px) saturate(150%);
+  }
+  .dark .grainy-translucent-header {
+    background-color: rgba(24, 24, 27, 0.55);
+  }
+  .grainy-translucent-header::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 0;
+    opacity: 0.22;
+    background-repeat: repeat;
+    mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+  }
+  .dark .grainy-translucent-header::before {
+    opacity: 0.28;
+  }
 }
 
 [role="dialog"] [data-radix-scroll-area-viewport],

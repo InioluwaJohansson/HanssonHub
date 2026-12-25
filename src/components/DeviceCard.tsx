@@ -358,7 +358,7 @@ export function DeviceCard({ device, onToggle, onValueChange, onValueChangeEnd, 
     >
       <Card 
         className={cn(
-          "group relative overflow-hidden transition-[background-color,border-color,box-shadow,color] duration-500 ease-in-out hover:shadow-md border",
+          "group relative overflow-hidden transform-gpu will-change-transform transition-[transform,box-shadow,background-color,border-color,color] duration-300 ease-out hover:scale-[1.02] active:scale-[0.995] hover:shadow-xl dark:hover:shadow-2xl dark:hover:shadow-black/50 border",
           (device.type === 'door' || device.type === 'window') && isLocked
             ? "border-red-500/30 bg-red-500/5 dark:border-red-500/25 dark:bg-red-500/10"
             : isActive
