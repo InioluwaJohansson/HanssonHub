@@ -30,6 +30,27 @@ const objectUrlCache = new Map<string, string>();
 const inFlightPromises = new Map<string, Promise<string | undefined>>();
 const pendingTasksMap = new Map<string, QueuedFetchTask>();
 const pendingQueue: QueuedFetchTask[] = [];
+type AuthenticatedFileCacheListener = (resolvedUrl: string, objectUrl: string) => void;
+const cacheListeners = new Set<AuthenticatedFileCacheListener>();
+
+export const subscribeAuthenticatedFileCache = (
+  listener: AuthenticatedFileCacheListener
+): (() => void) => {
+  cacheListeners.add(listener);
+  return () => {
+    cacheListeners.delete(listener);
+  };
+};
+
+const notifyCacheListeners = (resolvedUrl: string, objectUrl: string): void => {
+  cacheListeners.forEach((listener) => {
+    try {
+      listener(resolvedUrl, objectUrl);
+    } catch {
+      // Ignore listener errors so cache notifications continue
+    }
+  });
+};
 
 let activeBackgroundFetches = 0;
 let activePriorityFetches = 0;
@@ -446,6 +467,7 @@ export async function fetchAuthenticatedFileForDownload(
       const key = getCacheKey(resolved, token);
       const objectUrl = URL.createObjectURL(blob);
       objectUrlCache.set(key, objectUrl);
+      notifyCacheListeners(resolved, objectUrl);
       return {
         objectUrl,
         fileName: effectiveName,
@@ -527,6 +549,7 @@ const pumpQueue = (): void => {
         }
         const objectUrl = URL.createObjectURL(blob);
         objectUrlCache.set(task.key, objectUrl);
+        notifyCacheListeners(task.resolvedUrl, objectUrl);
         task.resolve(objectUrl);
       } catch {
         task.resolve(undefined);

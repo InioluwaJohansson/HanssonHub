@@ -1598,6 +1598,414 @@ const isCaptionJustFileName = (caption: string, att?: MessageAttachmentDto | nul
   return false;
 };
 
+const ReferencedVideoThumb = React.memo(({
+  posterUrl,
+  videoUrl,
+  fileName,
+  contentType,
+  scopeKey,
+  isComposer,
+}: {
+  posterUrl?: string;
+  videoUrl?: string;
+  fileName?: string;
+  contentType?: string;
+  scopeKey?: string;
+  isComposer: boolean;
+}) => {
+  const [posterImgFailed, setPosterImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setPosterImgFailed(false);
+  }, [posterUrl]);
+
+  const posterMimeHint = inferMimeTypeFromAttachment(fileName, contentType, 'image');
+  const videoMimeHint = inferMimeTypeFromAttachment(fileName, contentType, 'video');
+
+  const posterState = useAuthenticatedMediaState(posterUrl, {
+    priority: FilePriority.CHAT_IMAGE,
+    mimeTypeHint: posterMimeHint,
+    scopeKey,
+  });
+  const videoState = useAuthenticatedMediaState(videoUrl, {
+    priority: FilePriority.CHAT_MEDIA,
+    mimeTypeHint: videoMimeHint,
+    scopeKey,
+  });
+
+  const canShowPoster = Boolean(posterUrl && posterState.url && !posterState.hasError && !posterImgFailed);
+
+  return (
+    <div
+      className={cn(
+        "shrink-0 relative overflow-hidden bg-slate-900/80 flex items-center justify-center",
+        isComposer ? "w-12 h-12 rounded-md self-center" : "w-12 min-h-[44px] self-stretch"
+      )}
+    >
+      {canShowPoster ? (
+        <img
+          src={posterState.url}
+          alt="Video"
+          className="w-full h-full object-cover"
+          referrerPolicy="no-referrer"
+          onError={() => setPosterImgFailed(true)}
+        />
+      ) : videoState.url ? (
+        <video
+          key={videoState.url}
+          src={videoState.url}
+          muted
+          playsInline
+          preload="metadata"
+          className="w-full h-full object-cover"
+          onLoadedMetadata={(e) => {
+            const vid = e.currentTarget;
+            if (Number.isFinite(vid.duration) && vid.duration > 0.1 && vid.currentTime === 0) {
+              try {
+                vid.currentTime = Math.min(0.1, vid.duration * 0.1);
+              } catch {
+                // Ignore seek errors on streaming/metadata-only buffers
+              }
+            }
+          }}
+        />
+      ) : videoState.isLoading ? (
+        <Loader2 className="h-4 w-4 animate-spin text-white/80" />
+      ) : (
+        <Video className="h-5 w-5 text-white/75" />
+      )}
+      <div className="absolute inset-0 bg-black/25 flex items-center justify-center pointer-events-none">
+        <Play className="h-3.5 w-3.5 text-white fill-white drop-shadow" />
+      </div>
+    </div>
+  );
+});
+ReferencedVideoThumb.displayName = 'ReferencedVideoThumb';
+
+const ReferencedImageThumb = React.memo(({
+  thumbUrl,
+  fallbackUrl,
+  fileName,
+  contentType,
+  scopeKey,
+  isComposer,
+}: {
+  thumbUrl?: string;
+  fallbackUrl?: string;
+  fileName?: string;
+  contentType?: string;
+  scopeKey?: string;
+  isComposer: boolean;
+}) => {
+  const [primaryImgFailed, setPrimaryImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setPrimaryImgFailed(false);
+  }, [thumbUrl]);
+
+  const mimeTypeHint = inferMimeTypeFromAttachment(fileName, contentType, 'image');
+  const primaryState = useAuthenticatedMediaState(thumbUrl, {
+    priority: FilePriority.CHAT_IMAGE,
+    mimeTypeHint,
+    scopeKey,
+  });
+  const useFallback = Boolean(fallbackUrl && fallbackUrl !== thumbUrl && (!thumbUrl || primaryState.hasError || primaryImgFailed));
+  const fallbackState = useAuthenticatedMediaState(useFallback ? fallbackUrl : undefined, {
+    priority: FilePriority.CHAT_IMAGE,
+    mimeTypeHint,
+    scopeKey,
+  });
+
+  const displayUrl = useFallback ? fallbackState.url : primaryState.url;
+
+  return (
+    <div
+      className={cn(
+        "shrink-0 relative overflow-hidden bg-black/10 dark:bg-white/10 flex items-center justify-center",
+        isComposer ? "w-12 h-12 rounded-md self-center" : "w-12 min-h-[44px] self-stretch"
+      )}
+    >
+      {displayUrl ? (
+        <img
+          src={displayUrl}
+          alt="Photo"
+          className="w-full h-full object-cover"
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (!useFallback) setPrimaryImgFailed(true);
+          }}
+        />
+      ) : (
+        <ImageIcon className="h-5 w-5 text-slate-500 dark:text-zinc-400" />
+      )}
+    </div>
+  );
+});
+ReferencedImageThumb.displayName = 'ReferencedImageThumb';
+
+const UploadPreviewMainMedia = React.memo(({
+  file,
+  previewUrl,
+}: {
+  file: File;
+  previewUrl?: string;
+}) => {
+  const isImage = file.type?.startsWith('image/');
+  const isVideo = file.type?.startsWith('video/');
+
+  if (isImage) {
+    return previewUrl ? (
+      <img
+        src={previewUrl}
+        alt="Preview"
+        className="object-contain rounded-lg shadow-sm"
+        style={{ maxHeight: "350px", maxWidth: "100%" }}
+      />
+    ) : null;
+  }
+
+  if (isVideo) {
+    return previewUrl ? (
+      <video
+        key={previewUrl}
+        src={previewUrl}
+        controls
+        playsInline
+        preload="metadata"
+        className="object-contain rounded-lg shadow-sm"
+        style={{ maxHeight: "350px", maxWidth: "100%" }}
+      />
+    ) : (
+      <div className="flex items-center justify-center h-[240px] w-full">
+        <Loader2 className="h-7 w-7 animate-spin text-slate-400" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col items-center justify-center p-8 bg-white border border-slate-200 rounded-[12px] shadow-sm gap-3 max-w-sm text-center">
+      <Paperclip className="h-8 w-8 text-[#54656f]" />
+      <div className="space-y-1">
+        <p className="font-bold text-slate-800 text-sm truncate max-w-[240px] px-2">{file.name}</p>
+        <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold">{file.type || 'Unknown Type'}</p>
+      </div>
+    </div>
+  );
+});
+UploadPreviewMainMedia.displayName = 'UploadPreviewMainMedia';
+
+const UploadPreviewThumbnail = React.memo(({
+  file,
+  previewUrl,
+  isActive,
+  index,
+  onSelect,
+  onRemove,
+}: {
+  file: File;
+  previewUrl?: string;
+  isActive: boolean;
+  index: number;
+  onSelect: (index: number) => void;
+  onRemove: (index: number) => void;
+}) => {
+  const isImage = file.type?.startsWith('image/');
+  const isVideo = file.type?.startsWith('video/');
+
+  return (
+    <div
+      className={`relative shrink-0 w-12 h-12 rounded-lg overflow-hidden cursor-pointer border-2 transition-all ${isActive ? 'border-primary ring-2 ring-primary/20 scale-110' : 'border-transparent opacity-60 hover:opacity-100 hover:scale-105'} flex items-center justify-center bg-white`}
+      onClick={() => onSelect(index)}
+    >
+      {isImage ? (
+        previewUrl ? <img src={previewUrl} className="w-full h-full object-cover" /> : null
+      ) : isVideo ? (
+        <div className="relative w-full h-full bg-slate-100 flex items-center justify-center">
+          {previewUrl && (
+            <video
+              src={previewUrl}
+              muted
+              playsInline
+              preload="metadata"
+              className="w-full h-full object-cover"
+            />
+          )}
+          <div className="absolute inset-0 flex items-center justify-center bg-black/20">
+            <Play className="h-4 w-4 text-white fill-white" />
+          </div>
+        </div>
+      ) : (
+        <Paperclip className="h-5 w-5 text-slate-500" />
+      )}
+      <button
+        type="button"
+        className="absolute top-0 right-0 bg-black/60 text-white rounded-full p-0.5 hover:bg-red-500 scale-75 transition-colors"
+        onClick={(e) => {
+          e.stopPropagation();
+          onRemove(index);
+        }}
+      >
+        <X className="h-3 w-3" />
+      </button>
+    </div>
+  );
+});
+UploadPreviewThumbnail.displayName = 'UploadPreviewThumbnail';
+
+const UploadPreviewDialog = React.memo(({
+  open,
+  files,
+  activeIndex,
+  caption,
+  onOpenChange,
+  onActiveIndexChange,
+  onRemoveFile,
+  onCaptionChange,
+  onSend,
+}: {
+  open: boolean;
+  files: File[];
+  activeIndex: number;
+  caption: string;
+  onOpenChange: (open: boolean) => void;
+  onActiveIndexChange: (index: number) => void;
+  onRemoveFile: (index: number) => void;
+  onCaptionChange: (value: string) => void;
+  onSend: () => void;
+}) => {
+  const [urls, setUrls] = React.useState<string[]>([]);
+  const urlsMapRef = React.useRef<Map<File, string>>(new Map());
+
+  React.useEffect(() => {
+    const map = urlsMapRef.current;
+    const activeFiles = new Set(files);
+
+    map.forEach((url, file) => {
+      if (!activeFiles.has(file)) {
+        URL.revokeObjectURL(url);
+        map.delete(file);
+      }
+    });
+
+    const nextUrls = files.map((file) => {
+      const isMedia = file.type?.startsWith('image/') || file.type?.startsWith('video/');
+      if (!isMedia) return '';
+      let url = map.get(file);
+      if (!url) {
+        url = URL.createObjectURL(file);
+        map.set(file, url);
+      }
+      return url;
+    });
+
+    setUrls((prev) => {
+      if (prev.length === nextUrls.length && prev.every((u, i) => u === nextUrls[i])) {
+        return prev;
+      }
+      return nextUrls;
+    });
+  }, [files]);
+
+  React.useEffect(() => {
+    const map = urlsMapRef.current;
+    return () => {
+      map.forEach((url) => {
+        URL.revokeObjectURL(url);
+      });
+      map.clear();
+    };
+  }, []);
+
+  const activeFile = files[activeIndex];
+  const activeUrl = urls[activeIndex] || undefined;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent showCloseButton={false} className="sm:max-w-[440px] p-0 overflow-hidden bg-slate-50 dark:bg-zinc-950 border border-b border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 shadow-2xl rounded-[9px] flex flex-col h-[85vh]">
+        <DialogHeader className="pl-8 pt-8 pb-5 pr-5 border-b border-slate-200 dark:border-zinc-800 flex flex-row items-center justify-between select-none">
+          <div className="flex flex-col gap-0.5 text-left">
+            <div className="flex items-center gap-2">
+              <ImageIcon className="h-6 w-6 text-primary shrink-0" />
+              <DialogTitle className="text-xl font-bold tracking-tight">Send file(s)</DialogTitle>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold uppercase tracking-wider ml-1">Preview and add captions</p>
+          </div>
+          <Button variant="ghost" size="icon" className="h-10 w-10 rounded-full flex items-center justify-center shrink-0" onClick={() => onOpenChange(false)}>
+            <X className="h-6 w-6" />
+          </Button>
+        </DialogHeader>
+
+        <div className="flex-1 overflow-hidden relative flex flex-col bg-slate-50 dark:bg-zinc-950">
+          {files.length > 0 ? (
+            <div className="flex-1 w-full relative flex flex-col items-center justify-center -translate-y-8">
+              <div className="flex-1 w-full flex items-center justify-center p-6 relative">
+                {activeIndex > 0 && (
+                  <Button variant="ghost" className="absolute left-4 top-1/2 -translate-y-1/2 z-20 rounded-full h-10 w-10 p-0 bg-white/50 hover:bg-white/80" onClick={() => onActiveIndexChange(activeIndex - 1)}>
+                    <ChevronLeft className="h-6 w-6" />
+                  </Button>
+                )}
+                {activeIndex < files.length - 1 && (
+                  <Button variant="ghost" className="absolute right-4 top-1/2 -translate-y-1/2 z-20 rounded-full h-10 w-10 p-0 bg-white/50 hover:bg-white/80" onClick={() => onActiveIndexChange(activeIndex + 1)}>
+                    <ChevronRight className="h-6 w-6" />
+                  </Button>
+                )}
+                {activeFile && <UploadPreviewMainMedia file={activeFile} previewUrl={activeUrl} />}
+              </div>
+
+              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-2 px-4 py-2 overflow-x-auto items-center justify-center shrink-0 max-w-[90%] bg-black/20 backdrop-blur-md rounded-2xl border border-white/20">
+                {files.map((file, idx) => (
+                  <UploadPreviewThumbnail
+                    key={urls[idx] || `${file.name}-${file.size}-${idx}`}
+                    file={file}
+                    previewUrl={urls[idx] || undefined}
+                    isActive={idx === activeIndex}
+                    index={idx}
+                    onSelect={onActiveIndexChange}
+                    onRemove={onRemoveFile}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center bg-transparent p-6 gap-4">
+              <div className="h-16 w-16 rounded-full bg-white shadow-sm flex items-center justify-center">
+                <ImageIcon className="h-8 w-8 text-slate-500" />
+              </div>
+              <div className="text-center">
+                <p className="text-sm font-bold truncate max-w-[200px] text-slate-800">No images selected</p>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-[#f0f2f5] dark:bg-zinc-950 p-3 flex items-center gap-2 border-t dark:border-zinc-800 shrink-0">
+          <Input
+            autoComplete="off"
+            autoFocus
+            placeholder="Add a caption..."
+            value={caption}
+            onChange={(e) => onCaptionChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                onSend();
+              }
+            }}
+            className="flex-1 bg-inherit border-none h-11 rounded-none px-4 focus-visible:ring-0 shadow-none text-black dark:text-zinc-100"
+          />
+          <Button
+            className="rounded-full h-11 w-11 bg-transparent hover:bg-slate-200/50 text-[#1fa855] shadow-none flex items-center justify-center p-0 transition-transform active:scale-90"
+            onClick={onSend}
+          >
+            <Send className="h-7 w-7 fill-current" />
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+});
+UploadPreviewDialog.displayName = 'UploadPreviewDialog';
+
 const ReferencedMessagePreview = ({
   message,
   senderName,
@@ -1773,63 +2181,25 @@ const ReferencedMessagePreview = ({
       </div>
 
       {previewKind === 'image' && (
-        <div
-          className={cn(
-            "shrink-0 relative overflow-hidden bg-black/10 dark:bg-white/10 flex items-center justify-center",
-            isComposer ? "w-12 h-12 rounded-md self-center" : "w-12 min-h-[44px] self-stretch"
-          )}
-        >
-          {resolvedThumbUrl ? (
-            <AuthImg
-              src={resolvedThumbUrl}
-              priority={FilePriority.CHAT_IMAGE}
-              mimeTypeHint={inferMimeTypeFromAttachment(activeAtt?.fileName, activeAtt?.contentType, 'image')}
-              scopeKey={scopeKey}
-              alt="Photo"
-              className="w-full h-full object-cover"
-              referrerPolicy="no-referrer"
-            />
-          ) : (
-            <ImageIcon className="h-5 w-5 text-slate-500 dark:text-zinc-400" />
-          )}
-        </div>
+        <ReferencedImageThumb
+          thumbUrl={resolvedThumbUrl}
+          fallbackUrl={activeAtt?.filePath || fallbackMediaUrl ? getFullImageUrl(activeAtt?.filePath || fallbackMediaUrl) || undefined : undefined}
+          fileName={activeAtt?.fileName}
+          contentType={activeAtt?.contentType}
+          scopeKey={scopeKey}
+          isComposer={isComposer}
+        />
       )}
 
       {previewKind === 'video' && (
-        <div
-          className={cn(
-            "shrink-0 relative overflow-hidden bg-slate-900/80 flex items-center justify-center",
-            isComposer ? "w-12 h-12 rounded-md self-center" : "w-12 min-h-[44px] self-stretch"
-          )}
-        >
-          {videoPosterUrl ? (
-            <AuthImg
-              src={videoPosterUrl}
-              priority={FilePriority.CHAT_IMAGE}
-              mimeTypeHint={inferMimeTypeFromAttachment(activeAtt?.fileName, activeAtt?.contentType, 'image')}
-              scopeKey={scopeKey}
-              alt="Video"
-              className="w-full h-full object-cover"
-              referrerPolicy="no-referrer"
-            />
-          ) : resolvedVideoUrl ? (
-            <AuthVideo
-              src={resolvedVideoUrl}
-              priority={FilePriority.CHAT_MEDIA}
-              mimeTypeHint={inferMimeTypeFromAttachment(activeAtt?.fileName, activeAtt?.contentType, 'video')}
-              scopeKey={scopeKey}
-              muted
-              playsInline
-              preload="metadata"
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <Video className="h-5 w-5 text-white/75" />
-          )}
-          <div className="absolute inset-0 bg-black/25 flex items-center justify-center pointer-events-none">
-            <Play className="h-3.5 w-3.5 text-white fill-white drop-shadow" />
-          </div>
-        </div>
+        <ReferencedVideoThumb
+          posterUrl={videoPosterUrl}
+          videoUrl={resolvedVideoUrl}
+          fileName={activeAtt?.fileName}
+          contentType={activeAtt?.contentType}
+          scopeKey={scopeKey}
+          isComposer={isComposer}
+        />
       )}
 
       {previewKind === 'file' && (
@@ -6215,7 +6585,6 @@ export default function App() {
   const recordingRetryRef = React.useRef<(() => void) | null>(null);
   const [downloadingRecordingPaths, setDownloadingRecordingPaths] = React.useState<Record<string, boolean>>({});
   const [cameraPlaybackOffset, setCameraPlaybackOffset] = React.useState(0);
-  const [modalCurrentTime, setModalCurrentTime] = React.useState(new Date());
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [playbackSpeed, setPlaybackSpeed] = React.useState(1);
   const [isRestartingCamera, setIsRestartingCamera] = React.useState(false);
@@ -9210,6 +9579,35 @@ export default function App() {
   const [uploadPreviewFiles, setUploadPreviewFiles] = React.useState<File[]>([]);
   const [uploadPreviewType, setUploadPreviewType] = React.useState<'image' | 'file' | null>(null);
   const [uploadPreviewText, setUploadPreviewText] = React.useState("");
+  const handleSendUploadRef = React.useRef<() => void>(() => {});
+  const handleUploadPreviewOpenChange = React.useCallback((open: boolean) => {
+    setIsUploadPreviewOpen(open);
+  }, []);
+  const handleUploadPreviewCaptionChange = React.useCallback((value: string) => {
+    setUploadPreviewText(value);
+  }, []);
+  const handleUploadPreviewActiveIndexChange = React.useCallback((index: number) => {
+    setUploadPreviewActiveIndex(index);
+  }, []);
+  const handleUploadPreviewSend = React.useCallback(() => {
+    handleSendUploadRef.current();
+  }, []);
+  const handleRemoveUploadPreviewFile = React.useCallback((idx: number) => {
+    setUploadPreviewFiles((prevFiles) => {
+      const newFiles = [...prevFiles];
+      newFiles.splice(idx, 1);
+      if (newFiles.length === 0) {
+        setIsUploadPreviewOpen(false);
+        return [];
+      }
+      setUploadPreviewActiveIndex((prevIdx) => {
+        if (idx <= prevIdx && prevIdx > 0) return prevIdx - 1;
+        if (idx === prevIdx && prevIdx === newFiles.length) return newFiles.length - 1;
+        return prevIdx;
+      });
+      return newFiles;
+    });
+  }, []);
 
   // New Chat Selection State (for when user has no chats)
   const [isNewChatOpen, setIsNewChatOpen] = React.useState(false);
@@ -10992,12 +11390,6 @@ export default function App() {
     }
   };
 
-  React.useEffect(() => {
-    const timer = setInterval(() => {
-      setModalCurrentTime(new Date());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, []);
 
   React.useEffect(() => {
     if (chatEndRef.current) {
@@ -11498,6 +11890,7 @@ export default function App() {
       }
     });
   };
+  handleSendUploadRef.current = handleSendUpload;
 
   const startDirectChat = async (person: GetPersonDto) => {
     try {
@@ -30878,177 +31271,17 @@ export default function App() {
       </Dialog>
 
       {/* Upload Preview Dialog */}
-      <Dialog open={isUploadPreviewOpen} onOpenChange={setIsUploadPreviewOpen}>
-        <DialogContent showCloseButton={false} className="sm:max-w-[440px] p-0 overflow-hidden bg-slate-50 dark:bg-zinc-950 border border-b border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 shadow-2xl rounded-[9px] flex flex-col h-[85vh]">
-          <DialogHeader className="pl-8 pt-8 pb-5 pr-5 border-b border-slate-200 dark:border-zinc-800 flex flex-row items-center justify-between select-none">
-            <div className="flex flex-col gap-0.5 text-left">
-              <div className="flex items-center gap-2">
-                <ImageIcon className="h-6 w-6 text-primary shrink-0" />
-                <DialogTitle className="text-xl font-bold tracking-tight">Send file(s)</DialogTitle>
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold uppercase tracking-wider ml-1">Preview and add captions</p>
-            </div>
-            <Button variant="ghost" size="icon" className="h-10 w-10 rounded-full flex items-center justify-center shrink-0" onClick={() => setIsUploadPreviewOpen(false)}>
-              <X className="h-6 w-6" />
-            </Button>
-          </DialogHeader>
-
-          <div className="flex-1 overflow-hidden relative flex flex-col bg-slate-50 dark:bg-zinc-950">
-            {uploadPreviewFiles.length > 0 ? (
-               <div className="flex-1 w-full relative flex flex-col items-center justify-center -translate-y-8">
-                 <div className="flex-1 w-full flex items-center justify-center p-6 relative">
-                   {uploadPreviewActiveIndex > 0 && (
-                     <Button variant="ghost" className="absolute left-4 top-1/2 -translate-y-1/2 z-20 rounded-full h-10 w-10 p-0 bg-white/50 hover:bg-white/80" onClick={() => setUploadPreviewActiveIndex(i => i - 1)}>
-                       <ChevronLeft className="h-6 w-6" />
-                     </Button>
-                   )}
-                   {uploadPreviewActiveIndex < uploadPreviewFiles.length - 1 && (
-                     <Button variant="ghost" className="absolute right-4 top-1/2 -translate-y-1/2 z-20 rounded-full h-10 w-10 p-0 bg-white/50 hover:bg-white/80" onClick={() => setUploadPreviewActiveIndex(i => i + 1)}>
-                       <ChevronRight className="h-6 w-6" />
-                     </Button>
-                   )}
-                   {(() => {
-                     const file = uploadPreviewFiles[uploadPreviewActiveIndex];
-                     if (!file) return null;
-                     const isImage = file.type?.startsWith('image/');
-                     const isVideo = file.type?.startsWith('video/');
-                     if (isImage) {
-                       const url = URL.createObjectURL(file);
-                       return (
-                         <img src={url || undefined} alt="Preview" className="object-contain rounded-lg shadow-sm" style={{ maxHeight: "350px", maxWidth: "100%" }} />
-                       );
-                     } else if (isVideo) {
-                       const url = URL.createObjectURL(file);
-                       return (
-                         <video src={url || undefined} controls className="object-contain rounded-lg shadow-sm" style={{ maxHeight: "350px", maxWidth: "100%" }} />
-                       );
-                     } else {
-                       return (
-                         <div className="flex flex-col items-center justify-center p-8 bg-white border border-slate-200 rounded-[12px] shadow-sm gap-3 max-w-sm text-center">
-                           <Paperclip className="h-8 w-8 text-[#54656f]" />
-                           <div className="space-y-1">
-                             <p className="font-bold text-slate-800 text-sm truncate max-w-[240px] px-2">{file.name}</p>
-                             <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold">{file.type || 'Unknown Type'}</p>
-                           </div>
-                         </div>
-                       );
-                     }
-                   })()}
-                 </div>
-                 
-                 {/* Overlay thumbnail div */}
-                 <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-2 px-4 py-2 overflow-x-auto items-center justify-center shrink-0 max-w-[90%] bg-black/20 backdrop-blur-md rounded-2xl border border-white/20">
-                   {(uploadPreviewFiles || []).map((file, idx) => {
-                     const isImage = file.type?.startsWith('image/');
-                     const isVideo = file.type?.startsWith('video/');
-                     const url = (isImage || isVideo) ? URL.createObjectURL(file) : '';
-                     return (
-                       <div key={idx} className={`relative shrink-0 w-12 h-12 rounded-lg overflow-hidden cursor-pointer border-2 transition-all ${idx === uploadPreviewActiveIndex ? 'border-primary ring-2 ring-primary/20 scale-110' : 'border-transparent opacity-60 hover:opacity-100 hover:scale-105'} flex items-center justify-center bg-white`} onClick={() => setUploadPreviewActiveIndex(idx)}>
-                         {isImage ? (
-                           <img src={url || undefined} className="w-full h-full object-cover" />
-                         ) : isVideo ? (
-                           <div className="relative w-full h-full bg-slate-100 flex items-center justify-center">
-                             <video src={url || undefined} className="w-full h-full object-cover" />
-                             <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-                               <Play className="h-4 w-4 text-white fill-white" />
-                             </div>
-                           </div>
-                         ) : (
-                           <Paperclip className="h-5 w-5 text-slate-500" />
-                         )}
-                         <button 
-                           className="absolute top-0 right-0 bg-black/60 text-white rounded-full p-0.5 hover:bg-red-500 scale-75 transition-colors"
-                           onClick={(e) => {
-                             e.stopPropagation();
-                             const newFiles = [...uploadPreviewFiles];
-                             newFiles.splice(idx, 1);
-                             if (newFiles.length === 0) {
-                               setIsUploadPreviewOpen(false);
-                             } else {
-                               setUploadPreviewFiles(newFiles);
-                               if (idx <= uploadPreviewActiveIndex && uploadPreviewActiveIndex > 0) {
-                                 setUploadPreviewActiveIndex(uploadPreviewActiveIndex - 1);
-                               } else if (idx === uploadPreviewActiveIndex && uploadPreviewActiveIndex === newFiles.length) {
-                                 setUploadPreviewActiveIndex(newFiles.length - 1);
-                               }
-                             }
-                           }}
-                         >
-                           <X className="h-3 w-3" />
-                         </button>
-                       </div>
-                     );
-                   })}
-                 </div>
-               </div>
-            ) : (
-               <div className="w-full h-full flex flex-col items-center justify-center bg-transparent p-6 gap-4">
-                  <div className="h-16 w-16 rounded-full bg-white shadow-sm flex items-center justify-center">
-                    <ImageIcon className="h-8 w-8 text-slate-500" />
-                  </div>
-                  <div className="text-center">
-                    <p className="text-sm font-bold truncate max-w-[200px] text-slate-800">No images selected</p>
-                  </div>
-               </div>
-            )}
-          </div>
-
-          {uploadPreviewFiles.length > 0 && (() => {
-            const file = uploadPreviewFiles[uploadPreviewActiveIndex];
-            if (!file) return null;
-            let mappedType = MessageType.File;
-            if (file.type.startsWith('image/')) mappedType = MessageType.Image;
-            else if (file.type.startsWith('video/')) mappedType = MessageType.Video;
-            else if (file.type.startsWith('audio/')) mappedType = MessageType.Audio;
-
-            return (
-              <div className="hidden mx-4 my-2 p-3 bg-white border border-slate-200 rounded-xl shadow-sm text-[12px] space-y-1 text-slate-600 shrink-0 text-left">
-                <p className="font-bold text-slate-800 uppercase tracking-wider text-[10px] text-primary flex items-center gap-1.5">
-                  <Cpu className="h-3.5 w-3.5 animate-pulse text-primary" />
-                  Auto-Filled DTO (MessageAttachmentDto)
-                </p>
-                <div className="grid grid-cols-[100px_1fr] gap-x-2 gap-y-0.5 font-mono text-[11px]">
-                  <span className="text-slate-400 font-semibold">FileName:</span>
-                  <span className="text-slate-700 truncate">{file.name}</span>
-                  <span className="text-slate-400 font-semibold">ContentType:</span>
-                  <span className="text-slate-700">{file.type || 'unknown'}</span>
-                  <span className="text-slate-400 font-semibold">FileSize:</span>
-                  <span className="text-slate-700">{(file.size / 1024).toFixed(1)} KB ({file.size} B)</span>
-                  <span className="text-slate-400 font-semibold">MessageType:</span>
-                  <span className="text-emerald-600 font-bold">{MessageType[mappedType]} ({mappedType})</span>
-                  {(mappedType === MessageType.Image || mappedType === MessageType.Video) && (
-                    <>
-                      <span className="text-slate-400 font-semibold">Thumbnail:</span>
-                      <span className="text-primary truncate">/thumbnails/{(mappedType === MessageType.Image ? 'img_' : 'vid_') + file.name}</span>
-                    </>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-
-          <div className="bg-[#f0f2f5] dark:bg-zinc-950 p-3 flex items-center gap-2 border-t dark:border-zinc-800 shrink-0">
-            <Input autoComplete="off" autoFocus
-              placeholder="Add a caption..." 
-              value={uploadPreviewText}
-              onChange={(e) => setUploadPreviewText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleSendUpload();
-                }
-              }}
-              className="flex-1 bg-inherit border-none h-11 rounded-none px-4 focus-visible:ring-0 shadow-none text-black dark:text-zinc-100"
-            />
-            <Button 
-              className="rounded-full h-11 w-11 bg-transparent hover:bg-slate-200/50 text-[#1fa855] shadow-none flex items-center justify-center p-0 transition-transform active:scale-90"
-              onClick={handleSendUpload}
-            >
-              <Send className="h-7 w-7 fill-current" />
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <UploadPreviewDialog
+        open={isUploadPreviewOpen}
+        files={uploadPreviewFiles}
+        activeIndex={uploadPreviewActiveIndex}
+        caption={uploadPreviewText}
+        onOpenChange={handleUploadPreviewOpenChange}
+        onActiveIndexChange={handleUploadPreviewActiveIndexChange}
+        onRemoveFile={handleRemoveUploadPreviewFile}
+        onCaptionChange={handleUploadPreviewCaptionChange}
+        onSend={handleUploadPreviewSend}
+      />
 
       {/* Media Preview Modal */}
       <Dialog open={isPreviewModalOpen} onOpenChange={setIsPreviewModalOpen}>

@@ -5,6 +5,7 @@ import {
   getFullImageUrl,
   isProtectedFileUrl,
   resolveAuthenticatedFileObjectUrl,
+  subscribeAuthenticatedFileCache,
 } from '../utils/fileAccess';
 
 export interface AuthMediaOptions {
@@ -62,10 +63,22 @@ export function useAuthenticatedMediaState(
     }
 
     const cached = getCachedAuthenticatedFileUrl(normalizedSrc);
+    const unsubscribe = subscribeAuthenticatedFileCache((updatedUrl, objectUrl) => {
+      if (!active) return;
+      if (updatedUrl === normalizedSrc && objectUrl) {
+        setResolvedUrl(objectUrl);
+        setIsLoading(false);
+        setHasError(false);
+      }
+    });
+
     if (cached) {
       setResolvedUrl(cached);
       setIsLoading(false);
-      return;
+      return () => {
+        active = false;
+        unsubscribe();
+      };
     }
 
     setResolvedUrl(undefined);
@@ -76,15 +89,26 @@ export function useAuthenticatedMediaState(
       scopeKey,
     }).then((objUrl) => {
       if (!active) return;
-      setResolvedUrl(objUrl);
-      setIsLoading(false);
-      if (!objUrl) {
-        setHasError(true);
+      if (objUrl) {
+        setResolvedUrl(objUrl);
+        setIsLoading(false);
+        setHasError(false);
+      } else {
+        const lateCached = getCachedAuthenticatedFileUrl(normalizedSrc);
+        if (lateCached) {
+          setResolvedUrl(lateCached);
+          setIsLoading(false);
+          setHasError(false);
+        } else {
+          setIsLoading(false);
+          setHasError(true);
+        }
       }
     });
 
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [normalizedSrc, priority, mimeTypeHint, scopeKey]);
 
@@ -163,6 +187,7 @@ export const AuthVideo = React.forwardRef<HTMLVideoElement, AuthVideoProps>(
     React.useEffect(() => {
       const video = localRef.current;
       if (!video || !resolvedSrc) return;
+      if (video.currentSrc === resolvedSrc && video.readyState >= 1) return;
       video.load();
       if (autoPlay) {
         video.play().catch(() => {});
