@@ -5119,6 +5119,7 @@ export default function App() {
   const [isPasswordModalOpen, setIsPasswordModalOpen] = React.useState(false);
   const [isAuthCodeModalOpen, setIsAuthCodeModalOpen] = React.useState(false);
   
+  const [showCurrentPassword, setShowCurrentPassword] = React.useState(false);
   const [showNewPassword, setShowNewPassword] = React.useState(false);
   const [showAuthCode, setShowAuthCode] = React.useState(false);
   const [showAuthPwd, setShowAuthPwd] = React.useState(false);
@@ -5127,17 +5128,14 @@ export default function App() {
   const [showAddMemberAuthCode, setShowAddMemberAuthCode] = React.useState(false);
 
   const [passwordData, setPasswordData] = React.useState<UpdateUserPasswordDto>({ 
-    id: 1, 
-    userName: 'ini_makinde', 
-    token: '', 
+    password: '', 
     newPassword: '', 
+    tokenCode: '', 
     authorizationCode: '' 
   });
   const [authCodeData, setAuthCodeData] = React.useState<UpdateUserAuthorizationCode>({ 
-    id: 1, 
-    userName: 'ini_makinde', 
     password: '', 
-    token: '', 
+    tokenCode: '', 
     newAuthorizationCode: '' 
   });
 
@@ -21593,18 +21591,27 @@ export default function App() {
               Change Password
             </DialogTitle>
             <DialogDescription className="text-slate-500 dark:text-zinc-400">
-              Update your account password. You will need your current password and your authorization code.
+              Update your account password. You will need your current password, security token, and authorization code.
             </DialogDescription>
           </DialogHeader>
           <div className="flex-1 min-h-0 overflow-y-auto grid gap-4 pt-[3px] pb-4 px-1">
             <div className="grid gap-2">
-              <Label htmlFor="password-token" className="flex items-center gap-1.5 text-slate-700 dark:text-zinc-300"><Key className="h-3 w-3 text-slate-500 dark:text-zinc-400" /> Security Token</Label>
-              <Input autoComplete="off" id="password-token" 
-                placeholder="XXXX-XXXX-XXXX-XXXX"
-                className={cn("bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500", passwordData.token ? "border-b-green-400" : "")}
-                value={passwordData.token}
-                onChange={(e) => setPasswordData(prev => ({ ...prev, token: e.target.value }))}
-              />
+              <Label htmlFor="current-password" className="flex items-center gap-1.5 text-slate-700 dark:text-zinc-300"><Lock className="h-3 w-3 text-slate-500 dark:text-zinc-400" /> Current Password</Label>
+              <div className="relative">
+                <Input autoComplete="off" id="current-password"
+                  type={showCurrentPassword ? "text" : "password"}
+                  className={cn("pr-9 bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500", passwordData.password ? "border-b-green-400" : "")}
+                  value={passwordData.password}
+                  onChange={(e) => setPasswordData(prev => ({ ...prev, password: e.target.value }))}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 dark:text-zinc-400 hover:text-foreground"
+                >
+                  {showCurrentPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </button>
+              </div>
             </div>
             <div className="grid gap-2">
               <Label htmlFor="new-password" className="flex items-center gap-1.5 text-slate-700 dark:text-zinc-300"><Lock className="h-3 w-3 text-slate-500 dark:text-zinc-400" /> New Password</Label>
@@ -21623,6 +21630,15 @@ export default function App() {
                   {showNewPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                 </button>
               </div>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="password-token" className="flex items-center gap-1.5 text-slate-700 dark:text-zinc-300"><Key className="h-3 w-3 text-slate-500 dark:text-zinc-400" /> Security Token</Label>
+              <Input autoComplete="off" id="password-token" 
+                placeholder="XXXX-XXXX-XXXX-XXXX"
+                className={cn("bg-slate-50 dark:bg-zinc-950 border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500", passwordData.tokenCode ? "border-b-green-400" : "")}
+                value={passwordData.tokenCode}
+                onChange={(e) => setPasswordData(prev => ({ ...prev, tokenCode: e.target.value }))}
+              />
             </div>
             <div className="grid gap-2">
               <Label htmlFor="password-auth-code" className="flex items-center gap-1.5 text-slate-700 dark:text-zinc-300"><ShieldCheck className="h-3 w-3 text-slate-500 dark:text-zinc-400" /> Authorization Code</Label>
@@ -21650,21 +21666,24 @@ export default function App() {
           </div>
           <DialogFooter>
             <Button onClick={async () => {
+              if (!passwordData.password.trim() || !passwordData.newPassword.trim() || !passwordData.tokenCode.trim() || !passwordData.authorizationCode.trim()) {
+                toast.error('Please fill in all fields');
+                return;
+              }
               try {
+                const payload: UpdateUserPasswordDto = {
+                  password: passwordData.password,
+                  newPassword: passwordData.newPassword,
+                  tokenCode: passwordData.tokenCode.trim(),
+                  authorizationCode: passwordData.authorizationCode.trim()
+                };
                 await apiFetch('/User/ChangePassword', {
                   method: 'PUT',
-                  body: JSON.stringify({
-                    id: userProfile?.getUserDto?.id || 0,
-                    userName: userProfile?.getUserDto?.userName || "",
-                    password: passwordData.token,
-                    newPassword: passwordData.newPassword,
-                    tokenCode: passwordData.token,
-                    authorizationCode: passwordData.authorizationCode
-                  })
+                  body: JSON.stringify(payload)
                 });
                 toast.success('Password updated successfully');
                 setIsPasswordModalOpen(false);
-                setPasswordData({ token: '', newPassword: '', authorizationCode: '' });
+                setPasswordData({ password: '', newPassword: '', tokenCode: '', authorizationCode: '' });
               } catch (err: any) {
                 console.error("Failed to update password", err);
                 toast.error(`Update failed: ${err.message}`);
@@ -21712,9 +21731,9 @@ export default function App() {
             <Label htmlFor="auth-token" className="flex items-center gap-1.5 text-slate-700 dark:text-zinc-300"><Key className="h-3 w-3 text-slate-500 dark:text-zinc-400" /> Security Token</Label>
             <Input autoComplete="off" id="auth-token" 
               placeholder="XXXX-XXXX-XXXX-XXXX"
-              className={cn("bg-background border-input text-foreground placeholder:text-muted-foreground", authCodeData.token ? "border-b-green-400" : "")}
-              value={authCodeData.token}
-              onChange={(e) => setAuthCodeData(prev => ({ ...prev, token: e.target.value }))}
+              className={cn("bg-background border-input text-foreground placeholder:text-muted-foreground", authCodeData.tokenCode ? "border-b-green-400" : "")}
+              value={authCodeData.tokenCode}
+              onChange={(e) => setAuthCodeData(prev => ({ ...prev, tokenCode: e.target.value }))}
             />
           </div>
           <div className="grid gap-2">
@@ -21749,7 +21768,7 @@ export default function App() {
                      id: pendingUserAction.userId || 0,
                      userName: userProfile?.getUserDto?.userName || "",
                      password: authCodeData.password,
-                     tokenCode: authCodeData.token,
+                     tokenCode: authCodeData.tokenCode,
                      authorizationCode: authCodeData.newAuthorizationCode
                   };
                   const targetUser = (allUsers || []).find(u => u.id === pendingUserAction.userId || u.getUserDto?.id === pendingUserAction.userId);
@@ -21819,19 +21838,22 @@ export default function App() {
                   setIsViewPersonDetailsOpen(false);
                   setIsAuthCodeModalOpen(false);
                 } else {
+                  if (!authCodeData.password.trim() || !authCodeData.tokenCode.trim() || !authCodeData.newAuthorizationCode.trim()) {
+                    toast.error('Please fill in all fields');
+                    return;
+                  }
                   try {
+                    const payload: UpdateUserAuthorizationCode = {
+                      password: authCodeData.password,
+                      tokenCode: authCodeData.tokenCode.trim(),
+                      newAuthorizationCode: authCodeData.newAuthorizationCode.trim()
+                    };
                     await apiFetch('/User/ChangeAuthorizationCode', {
                       method: 'PUT',
-                      body: JSON.stringify({
-                        id: userProfile?.getUserDto?.id || 0,
-                        userName: userProfile?.getUserDto?.userName || "",
-                        password: authCodeData.password,
-                        tokenCode: authCodeData.token,
-                        newAuthorizationCode: authCodeData.newAuthorizationCode
-                      })
+                      body: JSON.stringify(payload)
                     });
                     toast.success('Authorization code updated successfully');
-                    setAuthCodeData({ id: 0, userName: '', password: '', token: '', newAuthorizationCode: '' });
+                    setAuthCodeData({ password: '', tokenCode: '', newAuthorizationCode: '' });
                     setIsAuthCodeModalOpen(false);
                   } catch (err: any) {
                     console.error("Failed to update auth code", err);

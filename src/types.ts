@@ -415,18 +415,15 @@ export interface PersonsResponseModel extends BaseResponse {
 }
 
 export interface UpdateUserPasswordDto {
-  id: number;
-  userName: string;
-  token: string;
+  password: string;
   newPassword: string;
+  tokenCode: string;
   authorizationCode: string;
 }
 
 export interface UpdateUserAuthorizationCode {
-  id: number;
-  userName: string;
   password: string;
-  token: string;
+  tokenCode: string;
   newAuthorizationCode: string;
 }
 
