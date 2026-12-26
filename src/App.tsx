@@ -119,6 +119,7 @@ import api, { apiFetch } from './api/client';
 import { ScrollArea } from './components/ui/scroll-area';
 import { HlsVideo } from './components/HlsVideo';
 import { AuthImg, AuthVideo, useAuthenticatedMediaState, useAuthenticatedMediaUrl } from './components/AuthMedia';
+import { WhatsAppVideoPlayer } from './components/WhatsAppVideoPlayer';
 import {
   getFullImageUrl,
   fetchAuthenticatedFileForDownload,
@@ -1758,36 +1759,43 @@ const UploadPreviewMainMedia = React.memo(({
       <img
         src={previewUrl}
         alt="Preview"
-        className="object-contain rounded-lg shadow-sm"
-        style={{ maxHeight: "350px", maxWidth: "100%" }}
+        className="max-w-full max-h-full object-contain rounded-xl shadow-2xl border border-slate-900/10 dark:border-white/15 bg-white/30 dark:bg-black/25"
       />
     ) : null;
   }
 
   if (isVideo) {
     return previewUrl ? (
-      <video
+      <WhatsAppVideoPlayer
         key={previewUrl}
         src={previewUrl}
-        controls
-        playsInline
         preload="metadata"
-        className="object-contain rounded-lg shadow-sm"
-        style={{ maxHeight: "350px", maxWidth: "100%" }}
+        className="max-w-full max-h-full"
+        videoClassName="max-w-full max-h-[420px]"
+        maxHeight="420px"
       />
     ) : (
       <div className="flex items-center justify-center h-[240px] w-full">
-        <Loader2 className="h-7 w-7 animate-spin text-slate-400" />
+        <Loader2 className="h-7 w-7 animate-spin text-slate-500 dark:text-zinc-300" />
       </div>
     );
   }
 
+  const sizeLabel =
+    file.size >= 1024 * 1024
+      ? `${(file.size / (1024 * 1024)).toFixed(1)} MB`
+      : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+
   return (
-    <div className="flex flex-col items-center justify-center p-8 bg-white border border-slate-200 rounded-[12px] shadow-sm gap-3 max-w-sm text-center">
-      <Paperclip className="h-8 w-8 text-[#54656f]" />
-      <div className="space-y-1">
-        <p className="font-bold text-slate-800 text-sm truncate max-w-[240px] px-2">{file.name}</p>
-        <p className="text-xs text-slate-500 uppercase tracking-wider font-semibold">{file.type || 'Unknown Type'}</p>
+    <div className="flex flex-col items-center justify-center p-8 bg-white/75 dark:bg-zinc-900/70 backdrop-blur-md border border-slate-200/80 dark:border-white/15 rounded-2xl shadow-xl gap-3.5 max-w-xs w-full text-center">
+      <div className="h-14 w-14 rounded-2xl bg-slate-900/5 dark:bg-white/10 border border-slate-900/10 dark:border-white/15 flex items-center justify-center">
+        <Paperclip className="h-7 w-7 text-slate-700 dark:text-zinc-200" />
+      </div>
+      <div className="space-y-1 min-w-0 w-full">
+        <p className="font-bold text-slate-900 dark:text-zinc-100 text-sm truncate px-1">{file.name}</p>
+        <p className="text-[11px] text-slate-600 dark:text-zinc-400 uppercase tracking-wider font-semibold">
+          {(file.type?.split('/')[1] || file.type || 'FILE').toUpperCase()} · {sizeLabel}
+        </p>
       </div>
     </div>
   );
@@ -1814,13 +1822,18 @@ const UploadPreviewThumbnail = React.memo(({
 
   return (
     <div
-      className={`relative shrink-0 w-12 h-12 rounded-lg overflow-hidden cursor-pointer border-2 transition-all ${isActive ? 'border-primary ring-2 ring-primary/20 scale-110' : 'border-transparent opacity-60 hover:opacity-100 hover:scale-105'} flex items-center justify-center bg-white`}
+      className={cn(
+        "relative shrink-0 w-12 h-12 rounded-xl overflow-hidden cursor-pointer border-2 transition-all flex items-center justify-center bg-white/70 dark:bg-zinc-900/70 backdrop-blur-sm",
+        isActive
+          ? "border-[#1fa855] ring-2 ring-[#25d366]/30 scale-105 shadow-md"
+          : "border-slate-900/10 dark:border-white/15 opacity-70 hover:opacity-100 hover:scale-105"
+      )}
       onClick={() => onSelect(index)}
     >
       {isImage ? (
         previewUrl ? <img src={previewUrl} className="w-full h-full object-cover" /> : null
       ) : isVideo ? (
-        <div className="relative w-full h-full bg-slate-100 flex items-center justify-center">
+        <div className="relative w-full h-full bg-slate-900/70 flex items-center justify-center">
           {previewUrl && (
             <video
               src={previewUrl}
@@ -1830,22 +1843,23 @@ const UploadPreviewThumbnail = React.memo(({
               className="w-full h-full object-cover"
             />
           )}
-          <div className="absolute inset-0 flex items-center justify-center bg-black/20">
-            <Play className="h-4 w-4 text-white fill-white" />
+          <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+            <Play className="h-4 w-4 text-white fill-white drop-shadow" />
           </div>
         </div>
       ) : (
-        <Paperclip className="h-5 w-5 text-slate-500" />
+        <Paperclip className="h-4.5 w-4.5 text-slate-700 dark:text-zinc-200" />
       )}
       <button
         type="button"
-        className="absolute top-0 right-0 bg-black/60 text-white rounded-full p-0.5 hover:bg-red-500 scale-75 transition-colors"
+        aria-label="Remove file"
+        className="absolute top-0.5 right-0.5 bg-black/65 text-white rounded-full p-0.5 hover:bg-red-500 transition-colors cursor-pointer"
         onClick={(e) => {
           e.stopPropagation();
           onRemove(index);
         }}
       >
-        <X className="h-3 w-3" />
+        <X className="h-2.5 w-2.5" />
       </button>
     </div>
   );
@@ -1918,87 +1932,129 @@ const UploadPreviewDialog = React.memo(({
 
   const activeFile = files[activeIndex];
   const activeUrl = urls[activeIndex] || undefined;
+  const activeIsVideo = Boolean(activeFile?.type?.startsWith('video/'));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent showCloseButton={false} className="sm:max-w-[440px] p-0 overflow-hidden bg-slate-50 dark:bg-zinc-950 border border-b border-slate-200 dark:border-zinc-800 text-slate-900 dark:text-zinc-100 shadow-2xl rounded-[9px] flex flex-col h-[85vh]">
-        <DialogHeader className="pl-8 pt-8 pb-5 pr-5 border-b border-slate-200 dark:border-zinc-800 flex flex-row items-center justify-between select-none">
-          <div className="flex flex-col gap-0.5 text-left">
-            <div className="flex items-center gap-2">
-              <ImageIcon className="h-6 w-6 text-primary shrink-0" />
-              <DialogTitle className="text-xl font-bold tracking-tight">Send file(s)</DialogTitle>
+      <DialogContent
+        showCloseButton={false}
+        overlayClassName="bg-black/25 dark:bg-black/50 backdrop-blur-xs"
+        className="sm:max-w-[500px] p-0 gap-0 overflow-hidden bg-transparent border border-slate-900/10 dark:border-white/15 text-slate-900 dark:text-zinc-100 shadow-2xl rounded-2xl flex flex-col h-[86vh]"
+      >
+        <DialogHeader className="grainy-translucent-header m-0 px-6 py-4 border-b border-slate-900/10 dark:border-white/10 flex flex-row items-center justify-between select-none shrink-0">
+          <div className="relative z-10 flex items-center gap-3 text-left min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-emerald-500/15 dark:bg-emerald-400/15 border border-emerald-500/25 flex items-center justify-center shrink-0">
+              {activeIsVideo ? (
+                <Video className="h-4.5 w-4.5 text-[#1fa855] dark:text-[#25d366]" />
+              ) : (
+                <ImageIcon className="h-4.5 w-4.5 text-[#1fa855] dark:text-[#25d366]" />
+              )}
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 font-semibold uppercase tracking-wider ml-1">Preview and add captions</p>
+            <div className="min-w-0">
+              <DialogTitle className="text-base font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+                Send file{files.length > 1 ? 's' : ''}
+              </DialogTitle>
+              <p className="text-[11px] text-slate-600 dark:text-zinc-300 font-medium tracking-wide">
+                {files.length > 1 ? `Item ${activeIndex + 1} of ${files.length} · Add a caption` : 'Preview and add a caption'}
+              </p>
+            </div>
           </div>
-          <Button variant="ghost" size="icon" className="h-10 w-10 rounded-full flex items-center justify-center shrink-0" onClick={() => onOpenChange(false)}>
-            <X className="h-6 w-6" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="Close send file modal"
+            className="relative z-10 h-9 w-9 rounded-full flex items-center justify-center shrink-0 text-slate-800 dark:text-white hover:bg-slate-900/10 dark:hover:bg-white/15 cursor-pointer"
+            onClick={() => onOpenChange(false)}
+          >
+            <X className="h-5 w-5" />
           </Button>
         </DialogHeader>
 
-        <div className="flex-1 overflow-hidden relative flex flex-col bg-slate-50 dark:bg-zinc-950">
+        <div className="grainy-translucent-body flex-1 min-h-0 flex flex-col">
           {files.length > 0 ? (
-            <div className="flex-1 w-full relative flex flex-col items-center justify-center -translate-y-8">
-              <div className="flex-1 w-full flex items-center justify-center p-6 relative">
+            <>
+              <div className="relative z-10 flex-1 min-h-0 w-full flex items-center justify-center p-5">
                 {activeIndex > 0 && (
-                  <Button variant="ghost" className="absolute left-4 top-1/2 -translate-y-1/2 z-20 rounded-full h-10 w-10 p-0 bg-white/50 hover:bg-white/80" onClick={() => onActiveIndexChange(activeIndex - 1)}>
-                    <ChevronLeft className="h-6 w-6" />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-label="Previous file"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-30 rounded-full h-10 w-10 p-0 bg-white/75 hover:bg-white/95 dark:bg-zinc-900/75 dark:hover:bg-zinc-800/95 border border-slate-900/10 dark:border-white/20 text-slate-900 dark:text-white shadow-lg backdrop-blur-md hover:scale-105 transition-all cursor-pointer"
+                    onClick={() => onActiveIndexChange(activeIndex - 1)}
+                  >
+                    <ChevronLeft className="h-5 w-5" />
                   </Button>
                 )}
                 {activeIndex < files.length - 1 && (
-                  <Button variant="ghost" className="absolute right-4 top-1/2 -translate-y-1/2 z-20 rounded-full h-10 w-10 p-0 bg-white/50 hover:bg-white/80" onClick={() => onActiveIndexChange(activeIndex + 1)}>
-                    <ChevronRight className="h-6 w-6" />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    aria-label="Next file"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-30 rounded-full h-10 w-10 p-0 bg-white/75 hover:bg-white/95 dark:bg-zinc-900/75 dark:hover:bg-zinc-800/95 border border-slate-900/10 dark:border-white/20 text-slate-900 dark:text-white shadow-lg backdrop-blur-md hover:scale-105 transition-all cursor-pointer"
+                    onClick={() => onActiveIndexChange(activeIndex + 1)}
+                  >
+                    <ChevronRight className="h-5 w-5" />
                   </Button>
                 )}
                 {activeFile && <UploadPreviewMainMedia file={activeFile} previewUrl={activeUrl} />}
               </div>
 
-              <div className="absolute bottom-6 left-1/2 -translate-x-1/2 flex gap-2 px-4 py-2 overflow-x-auto items-center justify-center shrink-0 max-w-[90%] bg-black/20 backdrop-blur-md rounded-2xl border border-white/20">
-                {files.map((file, idx) => (
-                  <UploadPreviewThumbnail
-                    key={urls[idx] || `${file.name}-${file.size}-${idx}`}
-                    file={file}
-                    previewUrl={urls[idx] || undefined}
-                    isActive={idx === activeIndex}
-                    index={idx}
-                    onSelect={onActiveIndexChange}
-                    onRemove={onRemoveFile}
-                  />
-                ))}
-              </div>
-            </div>
+              {files.length > 0 && (
+                <div className="relative z-10 px-4 pb-3 pt-1 flex justify-center shrink-0">
+                  <div className="flex gap-2 px-3 py-2 overflow-x-auto items-center justify-center max-w-full bg-white/45 dark:bg-black/35 backdrop-blur-md rounded-2xl border border-slate-900/10 dark:border-white/15 shadow-sm">
+                    {files.map((file, idx) => (
+                      <UploadPreviewThumbnail
+                        key={urls[idx] || `${file.name}-${file.size}-${idx}`}
+                        file={file}
+                        previewUrl={urls[idx] || undefined}
+                        isActive={idx === activeIndex}
+                        index={idx}
+                        onSelect={onActiveIndexChange}
+                        onRemove={onRemoveFile}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           ) : (
-            <div className="w-full h-full flex flex-col items-center justify-center bg-transparent p-6 gap-4">
-              <div className="h-16 w-16 rounded-full bg-white shadow-sm flex items-center justify-center">
-                <ImageIcon className="h-8 w-8 text-slate-500" />
+            <div className="relative z-10 w-full h-full flex flex-col items-center justify-center bg-transparent p-6 gap-3">
+              <div className="h-16 w-16 rounded-2xl bg-white/75 dark:bg-zinc-900/70 border border-slate-900/10 dark:border-white/15 shadow-sm flex items-center justify-center">
+                <ImageIcon className="h-8 w-8 text-slate-600 dark:text-zinc-300" />
               </div>
-              <div className="text-center">
-                <p className="text-sm font-bold truncate max-w-[200px] text-slate-800">No images selected</p>
-              </div>
+              <p className="text-sm font-semibold text-slate-800 dark:text-zinc-200">No files selected</p>
             </div>
           )}
         </div>
 
-        <div className="bg-[#f0f2f5] dark:bg-zinc-950 p-3 flex items-center gap-2 border-t dark:border-zinc-800 shrink-0">
-          <Input
-            autoComplete="off"
-            autoFocus
-            placeholder="Add a caption..."
-            value={caption}
-            onChange={(e) => onCaptionChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                onSend();
-              }
-            }}
-            className="flex-1 bg-inherit border-none h-11 rounded-none px-4 focus-visible:ring-0 shadow-none text-black dark:text-zinc-100"
-          />
-          <Button
-            className="rounded-full h-11 w-11 bg-transparent hover:bg-slate-200/50 text-[#1fa855] shadow-none flex items-center justify-center p-0 transition-transform active:scale-90"
-            onClick={onSend}
-          >
-            <Send className="h-7 w-7 fill-current" />
-          </Button>
+        <div className="grainy-translucent-header p-3.5 border-t border-slate-900/10 dark:border-white/10 shrink-0">
+          <div className="relative z-10 flex items-center gap-2.5">
+            <div className="flex-1 flex items-center rounded-full bg-white/75 dark:bg-zinc-900/75 border border-slate-900/10 dark:border-white/15 shadow-inner px-4 h-11">
+              <Input
+                autoComplete="off"
+                autoFocus
+                placeholder="Add a caption..."
+                value={caption}
+                onChange={(e) => onCaptionChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onSend();
+                  }
+                }}
+                className="flex-1 bg-transparent dark:bg-transparent border-none h-full px-0 focus-visible:ring-0 shadow-none text-sm text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-zinc-400"
+              />
+            </div>
+            <Button
+              type="button"
+              aria-label="Send file"
+              className="rounded-full h-11 w-11 bg-[#1fa855] hover:bg-[#1a934a] text-white shadow-lg flex items-center justify-center p-0 transition-transform active:scale-95 shrink-0 cursor-pointer"
+              onClick={onSend}
+            >
+              <Send className="h-5 w-5" />
+            </Button>
+          </div>
         </div>
       </DialogContent>
     </Dialog>
@@ -4833,6 +4889,7 @@ export default function App() {
       setSelectedTrayNotificationDetail(null);
       setHasUnreadTrayNotification(false);
       preloadedChatMessageIdsRef.current.clear();
+      failedMessagesQueueRef.current.clear();
       setProfileSectionTab('account');
       setChats([]);
       setChatMessages([]);
@@ -4966,6 +5023,7 @@ export default function App() {
     setSelectedTrayNotificationDetail(null);
     setHasUnreadTrayNotification(false);
     preloadedChatMessageIdsRef.current.clear();
+    failedMessagesQueueRef.current.clear();
     setProfileSectionTab('account');
     setChats([]);
     setChatMessages([]);
@@ -8374,6 +8432,7 @@ export default function App() {
   
   
   const [isPreviewModalOpen, setIsPreviewModalOpen] = React.useState(false);
+  const [isPreviewDownloading, setIsPreviewDownloading] = React.useState(false);
   const [previewMediaUrl, setPreviewMediaUrl] = React.useState("");
   const [galleryMedia, setGalleryMedia] = React.useState<any[]>([]);
   const [galleryIndex, setGalleryIndex] = React.useState<number>(0);
@@ -8441,12 +8500,11 @@ export default function App() {
   }, [isNotificationTrayOpen]);
 
   const pushTrayNotification = React.useCallback((item: TrayNotificationItem) => {
+    if (item.kind !== 'device') return;
     setTrayNotifications(prev => {
-      let next = prev;
-      if (item.kind === 'device' && item.session.sessionId) {
-        next = prev.filter(n => !(n.kind === 'device' && n.session.sessionId === item.session.sessionId));
-      } else if (item.kind === 'message' && item.message.id !== undefined && item.message.id !== null) {
-        next = prev.filter(n => !(n.kind === 'message' && n.message.id === item.message.id));
+      let next = prev.filter(n => n.kind === 'device');
+      if (item.session.sessionId) {
+        next = next.filter(n => !(n.kind === 'device' && n.session.sessionId === item.session.sessionId));
       }
       return [item, ...next].slice(0, MAX_TRAY_NOTIFICATIONS);
     });
@@ -8458,9 +8516,10 @@ export default function App() {
     setExpandedTrayNotificationId(null);
     setSelectedTrayNotificationDetail(null);
     setHasUnreadTrayNotification(false);
+    setIsNotificationTrayOpen(false);
   }, []);
 
-  const pushCallTrayNotification = React.useCallback((payload: {
+  const pushCallTrayNotification = React.useCallback((_payload: {
     callId?: number;
     chatId?: number;
     chatName: string;
@@ -8470,23 +8529,10 @@ export default function App() {
     level: TrayToastLevel;
     timestampUtc?: string;
   }) => {
-    lastRichTrayAtRef.current = Date.now();
-    pushTrayNotification({
-      id: makeTrayNotificationId(),
-      kind: 'call',
-      receivedAtMs: Date.now(),
-      timestampUtc: payload.timestampUtc || new Date().toISOString(),
-      callId: payload.callId,
-      chatId: payload.chatId,
-      chatName: payload.chatName,
-      callType: payload.callType,
-      statusLabel: payload.statusLabel,
-      description: payload.description,
-      level: payload.level,
-    });
-  }, [pushTrayNotification]);
+    // Bottom-right notification tray displays device session notifications only.
+  }, []);
 
-  const pushFacilityTrayNotification = React.useCallback((payload: {
+  const pushFacilityTrayNotification = React.useCallback((_payload: {
     category: string;
     title: string;
     description?: string;
@@ -8494,39 +8540,20 @@ export default function App() {
     targetView?: string;
     timestampUtc?: string;
   }) => {
-    pushTrayNotification({
-      id: makeTrayNotificationId(),
-      kind: 'facility',
-      receivedAtMs: Date.now(),
-      timestampUtc: payload.timestampUtc || new Date().toISOString(),
-      category: payload.category,
-      title: payload.title,
-      description: payload.description,
-      level: payload.level || 'info',
-      targetView: payload.targetView,
-    });
-  }, [pushTrayNotification]);
+    // Bottom-right notification tray displays device session notifications only.
+  }, []);
 
   React.useEffect(() => {
-    onTrayToastListener = (event: TrayToastEvent) => {
-      if (Date.now() - lastRichTrayAtRef.current < 300) {
-        return;
-      }
-      const meta = inferFacilityNotificationMeta(event.title, event.description);
-      pushFacilityTrayNotification({
-        category: meta.category,
-        title: event.title,
-        description: event.description,
-        level: event.level,
-        targetView: meta.targetView,
-        timestampUtc: event.timestampUtc,
-      });
-    };
+    onTrayToastListener = null;
     return () => {
       onTrayToastListener = null;
     };
-  }, [pushFacilityTrayNotification]);
+  }, []);
   const preloadedChatMessageIdsRef = React.useRef<Set<number>>(new Set());
+  const failedMessagesQueueRef = React.useRef<Map<number, { tempId: number; chatId: number; sendDto: SendMessageDto; inFlight?: boolean }>>(new Map());
+  const isRetryingFailedMessagesRef = React.useRef<boolean>(false);
+  const retryFailedMessagesRef = React.useRef<() => Promise<void>>(async () => {});
+  const chatMessagesRef = React.useRef<MessageDto[]>([]);
   const [formActionStatus, setFormActionStatus] = React.useState<{ message: string, isSuccess: boolean } | null>(null);
 
   React.useEffect(() => {
@@ -9754,6 +9781,7 @@ export default function App() {
           console.error("Failed to re-add person role on reconnect:", err);
         }
       }
+      void retryFailedMessagesRef.current();
     });
 
     const hsWrapper = homeSecurityConnection!;
@@ -10793,12 +10821,6 @@ export default function App() {
             ...msg,
             sentAt: msg.sentAt || (msg as any).createdAt || new Date().toISOString(),
           };
-          pushTrayNotification({
-            id: makeTrayNotificationId(),
-            kind: 'message',
-            receivedAtMs: Date.now(),
-            message: popupMsg,
-          });
           setChatPopups(p => {
             if (p.some(m => m.id === popupMsg.id)) return p;
             return [...p, popupMsg];
@@ -11401,6 +11423,100 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [chatMessages, isChatModalOpen, activeChatId]);
 
+  React.useEffect(() => {
+    chatMessagesRef.current = chatMessages;
+  }, [chatMessages]);
+
+  const retryFailedMessages = React.useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (isRetryingFailedMessagesRef.current) return;
+
+    // Include any currently visible failed messages not already in the queue
+    (chatMessagesRef.current || []).forEach((m) => {
+      if ((m as any).status === 'failed' && !failedMessagesQueueRef.current.has(m.id) && m.chatId) {
+        failedMessagesQueueRef.current.set(m.id, {
+          tempId: m.id,
+          chatId: m.chatId,
+          sendDto: {
+            chatId: m.chatId,
+            content: m.content || "",
+            type: m.type ?? MessageType.Text,
+            attachments: m.attachments || [],
+            replyToMessageId: m.replyToMessageId ?? m.replyMessageId ?? m.replyToId ?? undefined,
+            replyMessageId: m.replyMessageId ?? m.replyToMessageId ?? m.replyToId ?? undefined,
+          },
+        });
+      }
+    });
+
+    const pendingEntries: Array<{ tempId: number; chatId: number; sendDto: SendMessageDto; inFlight?: boolean }> = [];
+    failedMessagesQueueRef.current.forEach((entry) => {
+      if (!entry.inFlight) {
+        pendingEntries.push(entry);
+      }
+    });
+    if (pendingEntries.length === 0) return;
+
+    isRetryingFailedMessagesRef.current = true;
+    try {
+      for (const entry of pendingEntries) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        const currentEntry = failedMessagesQueueRef.current.get(entry.tempId);
+        if (!currentEntry || currentEntry.inFlight) continue;
+
+        currentEntry.inFlight = true;
+        setChatMessages(prev => prev.map(m => m.id === entry.tempId ? { ...m, status: 'sending' } : m));
+
+        try {
+          const formData = buildMessageFormData(entry.sendDto);
+          const savedMsgRaw = await apiFetch<MessageDto>(`/Message/SendMessageChatId?chatId=${entry.chatId}`, {
+            method: 'POST',
+            body: formData,
+          });
+          const savedMsg = normalizeMessage(savedMsgRaw);
+          failedMessagesQueueRef.current.delete(entry.tempId);
+          setChatMessages(prev => prev.map(m => {
+            if (m.id !== entry.tempId) return m;
+            const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
+            return {
+              ...savedMsg,
+              status: 'sent',
+              replyMessageId: preservedReplyId,
+              replyToMessageId: preservedReplyId,
+              replyToId: preservedReplyId,
+              replyTo: savedMsg.replyTo || m.replyTo,
+            };
+          }));
+        } catch {
+          currentEntry.inFlight = false;
+          setChatMessages(prev => prev.map(m => m.id === entry.tempId ? { ...m, status: 'failed' } : m));
+          if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        }
+      }
+    } finally {
+      isRetryingFailedMessagesRef.current = false;
+    }
+  }, []);
+
+  React.useEffect(() => {
+    retryFailedMessagesRef.current = retryFailedMessages;
+  }, [retryFailedMessages]);
+
+  React.useEffect(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleOnline = () => {
+      if (retryTimer) clearTimeout(retryTimer);
+      retryTimer = setTimeout(() => {
+        void retryFailedMessagesRef.current();
+      }, 600);
+    };
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, []);
+
   const sendVoiceNote = React.useCallback(async () => {
     const mime = voiceNotePartsRef.current[0]?.type || getSupportedAudioMimeType();
     const mergedBlob = new Blob(voiceNotePartsRef.current, { type: mime });
@@ -11468,6 +11584,7 @@ export default function App() {
           body: formData
         });
         const savedMsg = normalizeMessage(savedMsgRaw);
+        failedMessagesQueueRef.current.delete(tempId);
         setChatMessages(prev => prev.map(m => {
           if (m.id !== tempId) return m;
           const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
@@ -11481,6 +11598,9 @@ export default function App() {
           };
         }));
       } catch (err: any) {
+        if (sendDto.chatId) {
+          failedMessagesQueueRef.current.set(tempId, { tempId, chatId: sendDto.chatId, sendDto });
+        }
         setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
         toast.error('Failed to send voice note: ' + err.message);
       }
@@ -11605,6 +11725,7 @@ export default function App() {
         body: formData
       });
       const savedMsg = normalizeMessage(savedMsgRaw);
+      failedMessagesQueueRef.current.delete(tempId);
       // Replace optimistic message with saved message
       setChatMessages(prev => prev.map(m => {
         if (m.id !== tempId) return m;
@@ -11619,6 +11740,9 @@ export default function App() {
         };
       }));
     } catch (err: any) {
+      if (sendDto.chatId) {
+        failedMessagesQueueRef.current.set(tempId, { tempId, chatId: sendDto.chatId, sendDto });
+      }
       setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
       toast.error('Failed to send message: ' + err.message);
     }
@@ -11733,6 +11857,7 @@ export default function App() {
                 }
               });
               const savedMsg = normalizeMessage(savedMsgRaw);
+              failedMessagesQueueRef.current.delete(tempId);
               setChatMessages(prev => prev.map(m => {
                 if (m.id !== tempId) return m;
                 const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
@@ -11746,6 +11871,9 @@ export default function App() {
                 };
               }));
             } catch (err: any) {
+              if (sendDto.chatId) {
+                failedMessagesQueueRef.current.set(tempId, { tempId, chatId: sendDto.chatId, sendDto });
+              }
               setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
               toast.error(`Failed to send ${file.name}: ` + err.message);
             } finally {
@@ -11864,6 +11992,7 @@ export default function App() {
           }
         });
         const savedMsg = normalizeMessage(savedMsgRaw);
+        failedMessagesQueueRef.current.delete(tempId);
         setChatMessages(prev => prev.map(m => {
           if (m.id !== tempId) return m;
           const preservedReplyId = savedMsg.replyMessageId ?? savedMsg.replyToMessageId ?? savedMsg.replyToId ?? m.replyMessageId ?? m.replyToMessageId ?? m.replyToId;
@@ -11877,6 +12006,9 @@ export default function App() {
           };
         }));
       } catch (err: any) {
+        if (sendDto.chatId) {
+          failedMessagesQueueRef.current.set(tempId, { tempId, chatId: sendDto.chatId, sendDto });
+        }
         setChatMessages(prev => prev.map(m => m.id === tempId ? { ...m, status: 'failed' } : m));
         toast.error('Failed to send media: ' + err.message);
       } finally {
@@ -29096,6 +29228,7 @@ export default function App() {
                                 onClick={(e) => { 
                                   e.stopPropagation(); 
                                   setSelectedMessageId(null);
+                                  failedMessagesQueueRef.current.delete(msg.id);
                                   setChatMessages(prev => prev.filter(m => m.id !== msg.id));
                                 }}
                               >
@@ -31285,186 +31418,240 @@ export default function App() {
 
       {/* Media Preview Modal */}
       <Dialog open={isPreviewModalOpen} onOpenChange={setIsPreviewModalOpen}>
-        <DialogContent showCloseButton={false} className="sm:max-w-[480px] p-0 overflow-hidden bg-white dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 border border-slate-200 dark:border-zinc-800 shadow-2xl rounded-[12px] flex flex-col h-[85vh]">
-          <DialogHeader className="pl-10 pt-8 pr-6 pb-4 border-b border-slate-100 dark:border-zinc-800 flex flex-row items-center justify-between shrink-0 bg-white dark:bg-zinc-950 mb-0">
-            {(() => {
-              const hasGallery = galleryMedia && galleryMedia.length > 0;
-              const activeItem = hasGallery ? galleryMedia[galleryIndex] : null;
-              const isVid = activeItem ? (activeItem.type === MessageType.Video || activeItem.contentType?.startsWith('video/') || activeItem.filePath?.toLowerCase().endsWith('.mp4') || activeItem.filePath?.toLowerCase().endsWith('.webm')) : false;
-              
-              return (
-                <div className="flex flex-col gap-0.5 text-left select-none">
-                  <div className="flex items-center gap-2">
-                    {isVid ? (
-                      <Play className="h-5 w-5 text-[#00a884] shrink-0 fill-[#00a884]" />
-                    ) : (
-                      <ImageIcon className="h-5 w-5 text-[#00a884] shrink-0" />
-                    )}
-                    <DialogTitle className="text-lg font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-                      {isVid ? "Video Preview" : "Image Preview"}
-                    </DialogTitle>
-                  </div>
-                  <p className="text-[10px] text-slate-500 font-semibold uppercase tracking-wider">
-                    {hasGallery ? `Media ${galleryIndex + 1} of ${galleryMedia.length}` : "Viewing full size media"}
-                  </p>
-                </div>
-              );
-            })()}
-            <Button 
-              variant="ghost" 
-              size="icon" 
-              className="h-10 w-10 rounded-full shrink-0 text-slate-400 hover:text-slate-800 hover:bg-slate-100" 
-              onClick={() => setIsPreviewModalOpen(false)}
-            >
-              <X className="h-6 w-6" />
-            </Button>
-          </DialogHeader>
-          
-          <div 
-            className="flex-1 flex items-center justify-center p-6 bg-slate-50 dark:bg-zinc-950 relative overflow-hidden select-none"
-            onTouchStart={(e) => {
-              touchStartX.current = e.changedTouches[0].clientX;
-            }}
-            onTouchEnd={(e) => {
-              touchEndX.current = e.changedTouches[0].clientX;
-              const diffX = touchStartX.current - touchEndX.current;
-              const swipeThreshold = 50;
-              if (galleryMedia.length <= 1) return;
-              if (diffX > swipeThreshold) {
-                if (galleryIndex < galleryMedia.length - 1) {
-                  setSlideDirection(1);
-                  setGalleryIndex(prev => prev + 1);
-                }
-              } else if (diffX < -swipeThreshold) {
-                if (galleryIndex > 0) {
-                  setSlideDirection(-1);
-                  setGalleryIndex(prev => prev - 1);
-                }
-              }
-            }}
-            onMouseDown={(e) => {
-              mouseStartX.current = e.clientX;
-            }}
-            onMouseUp={(e) => {
-              const diffX = mouseStartX.current - e.clientX;
-              const swipeThreshold = 50;
-              if (galleryMedia.length <= 1) return;
-              if (diffX > swipeThreshold) {
-                if (galleryIndex < galleryMedia.length - 1) {
-                  setSlideDirection(1);
-                  setGalleryIndex(prev => prev + 1);
-                }
-              } else if (diffX < -swipeThreshold) {
-                if (galleryIndex > 0) {
-                  setSlideDirection(-1);
-                  setGalleryIndex(prev => prev - 1);
-                }
-              }
-            }}
-          >
-            {(() => {
-              const hasGallery = galleryMedia && galleryMedia.length > 0;
-              
-              // Back / Next Buttons
-              const showBack = hasGallery && galleryIndex > 0;
-              const showNext = hasGallery && galleryIndex < galleryMedia.length - 1;
+        <DialogContent
+          showCloseButton={false}
+          overlayClassName="bg-black/25 dark:bg-black/55 backdrop-blur-xs"
+          className="sm:max-w-[540px] p-0 gap-0 overflow-hidden bg-transparent text-slate-900 dark:text-zinc-100 border border-slate-900/10 dark:border-white/15 shadow-2xl rounded-2xl flex flex-col h-[86vh]"
+        >
+          {(() => {
+            const hasGallery = galleryMedia && galleryMedia.length > 0;
+            const activeItem = hasGallery ? galleryMedia[galleryIndex] : null;
+            const url = activeItem ? getFullImageUrl(activeItem.filePath) : previewMediaUrl;
+            const isVid = activeItem
+              ? (activeItem.type === MessageType.Video ||
+                  activeItem.contentType?.startsWith('video/') ||
+                  activeItem.filePath?.toLowerCase().endsWith('.mp4') ||
+                  activeItem.filePath?.toLowerCase().endsWith('.webm'))
+              : false;
+            const previewMimeHint = activeItem
+              ? inferMimeTypeFromAttachment(activeItem.fileName, activeItem.contentType, isVid ? 'video' : 'image')
+              : undefined;
+            const previewScopeKey = activeChatId ? `chat:${activeChatId}` : undefined;
+            const fallbackDownloadName = activeItem?.fileName || (isVid ? 'video.mp4' : 'image.jpg');
 
-              const activeItem = hasGallery ? galleryMedia[galleryIndex] : null;
-              const url = activeItem ? getFullImageUrl(activeItem.filePath) : previewMediaUrl;
-              const isVid = activeItem ? (activeItem.type === MessageType.Video || activeItem.contentType?.startsWith('video/') || activeItem.filePath?.toLowerCase().endsWith('.mp4') || activeItem.filePath?.toLowerCase().endsWith('.webm')) : false;
-              const previewMimeHint = activeItem
-                ? inferMimeTypeFromAttachment(activeItem.fileName, activeItem.contentType, isVid ? 'video' : 'image')
-                : undefined;
-              const previewScopeKey = activeChatId ? `chat:${activeChatId}` : undefined;
+            const showBack = hasGallery && galleryIndex > 0;
+            const showNext = hasGallery && galleryIndex < galleryMedia.length - 1;
 
-              return (
-                <div className="relative w-full h-full flex items-center justify-center">
-                  {showBack && (
-                    <Button 
-                      variant="ghost" 
-                      className="absolute left-3 z-20 rounded-full h-10 w-10 p-0 bg-white/90 backdrop-blur-xs text-slate-700 border border-slate-200/80 shadow-md hover:bg-white hover:text-slate-900 dark:text-zinc-100 hover:scale-105 transition-all duration-200" 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSlideDirection(-1);
-                        setGalleryIndex(galleryIndex - 1);
-                      }}
-                    >
-                      <ChevronLeft className="h-6 w-6" />
-                    </Button>
-                  )}
-                  {showNext && (
-                    <Button 
-                      variant="ghost" 
-                      className="absolute right-3 z-20 rounded-full h-10 w-10 p-0 bg-white/90 backdrop-blur-xs text-slate-700 border border-slate-200/80 shadow-md hover:bg-white hover:text-slate-900 dark:text-zinc-100 hover:scale-105 transition-all duration-200" 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSlideDirection(1);
-                        setGalleryIndex(galleryIndex + 1);
-                      }}
-                    >
-                      <ChevronRight className="h-6 w-6" />
-                    </Button>
-                  )}
-
-                  <AnimatePresence initial={false} custom={slideDirection} mode="wait">
-                    <motion.div
-                      key={galleryIndex}
-                      custom={slideDirection}
-                      variants={{
-                        enter: (dir: number) => ({
-                          x: dir > 0 ? 150 : -150,
-                          opacity: 0,
-                          scale: 0.98
-                        }),
-                        center: {
-                          x: 0,
-                          opacity: 1,
-                          scale: 1
-                        },
-                        exit: (dir: number) => ({
-                          x: dir < 0 ? 150 : -150,
-                          opacity: 0,
-                          scale: 0.98
-                        })
-                      }}
-                      initial="enter"
-                      animate="center"
-                      exit="exit"
-                      transition={{
-                        x: { type: "spring", stiffness: 350, damping: 32 },
-                        opacity: { duration: 0.2 }
-                      }}
-                      className="w-full h-full flex items-center justify-center absolute inset-0"
-                    >
+            return (
+              <>
+                <DialogHeader className="grainy-translucent-header m-0 px-6 py-4 border-b border-slate-900/10 dark:border-white/10 flex flex-row items-center justify-between shrink-0 select-none">
+                  <div className="relative z-10 flex items-center gap-3 text-left min-w-0">
+                    <div className="h-9 w-9 rounded-xl bg-emerald-500/15 dark:bg-emerald-400/15 border border-emerald-500/25 flex items-center justify-center shrink-0">
                       {isVid ? (
-                        <AuthVideo 
-                          src={url || undefined}
-                          priority={FilePriority.CRITICAL}
-                          mimeTypeHint={previewMimeHint}
-                          scopeKey={previewScopeKey}
-                          controls 
-                          autoPlay
-                          playsInline
-                          preload="auto"
-                          className="max-w-full max-h-[90%] object-contain shadow-xl rounded-lg border border-slate-200 bg-black"
-                        />
+                        <Video className="h-4.5 w-4.5 text-[#1fa855] dark:text-[#25d366]" />
                       ) : (
-                        <AuthImg 
-                          src={url || undefined}
-                          priority={FilePriority.CRITICAL}
-                          mimeTypeHint={previewMimeHint}
-                          scopeKey={previewScopeKey}
-                          alt="Preview" 
-                          className="max-w-full max-h-[90%] object-contain shadow-xl rounded-lg border border-slate-200 bg-white" 
-                          referrerPolicy="no-referrer" 
-                        />
+                        <ImageIcon className="h-4.5 w-4.5 text-[#1fa855] dark:text-[#25d366]" />
                       )}
-                    </motion.div>
-                  </AnimatePresence>
+                    </div>
+                    <div className="min-w-0">
+                      <DialogTitle className="text-base font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
+                        {isVid ? "Video Preview" : "Image Preview"}
+                      </DialogTitle>
+                      <p className="text-[11px] text-slate-600 dark:text-zinc-300 font-medium tracking-wide">
+                        {hasGallery ? `Media ${galleryIndex + 1} of ${galleryMedia.length}` : "Viewing full size media"}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="relative z-10 flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label={isVid ? "Download video" : "Download image"}
+                      title={isVid ? "Save video" : "Save image"}
+                      disabled={!url || isPreviewDownloading}
+                      onClick={async (e) => {
+                        if (!url || isPreviewDownloading) return;
+                        setIsPreviewDownloading(true);
+                        try {
+                          await handleDownloadFile(e, url, fallbackDownloadName, previewMimeHint);
+                        } finally {
+                          setIsPreviewDownloading(false);
+                        }
+                      }}
+                      className="h-9 w-9 rounded-full shrink-0 text-slate-800 dark:text-white bg-white/60 dark:bg-white/10 hover:bg-white/90 dark:hover:bg-white/20 border border-slate-900/10 dark:border-white/15 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isPreviewDownloading ? (
+                        <Loader2 className="h-4.5 w-4.5 animate-spin" />
+                      ) : (
+                        <Download className="h-4.5 w-4.5" />
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      aria-label="Close preview"
+                      className="h-9 w-9 rounded-full shrink-0 text-slate-800 dark:text-white hover:bg-slate-900/10 dark:hover:bg-white/15 transition-colors cursor-pointer"
+                      onClick={() => setIsPreviewModalOpen(false)}
+                    >
+                      <X className="h-5 w-5" />
+                    </Button>
+                  </div>
+                </DialogHeader>
+
+                <div
+                  className="grainy-translucent-body flex-1 min-h-0 flex items-center justify-center p-5 relative overflow-hidden select-none"
+                  onTouchStart={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest('[data-video-control="true"], button, input')) {
+                      touchStartX.current = 0;
+                      return;
+                    }
+                    touchStartX.current = e.changedTouches[0].clientX;
+                  }}
+                  onTouchEnd={(e) => {
+                    if (!touchStartX.current || galleryMedia.length <= 1) {
+                      touchStartX.current = 0;
+                      return;
+                    }
+                    touchEndX.current = e.changedTouches[0].clientX;
+                    const diffX = touchStartX.current - touchEndX.current;
+                    touchStartX.current = 0;
+                    const swipeThreshold = 50;
+                    if (diffX > swipeThreshold) {
+                      if (galleryIndex < galleryMedia.length - 1) {
+                        setSlideDirection(1);
+                        setGalleryIndex(prev => prev + 1);
+                      }
+                    } else if (diffX < -swipeThreshold) {
+                      if (galleryIndex > 0) {
+                        setSlideDirection(-1);
+                        setGalleryIndex(prev => prev - 1);
+                      }
+                    }
+                  }}
+                  onMouseDown={(e) => {
+                    const target = e.target as HTMLElement | null;
+                    if (target?.closest('[data-video-control="true"], button, input')) {
+                      mouseStartX.current = 0;
+                      return;
+                    }
+                    mouseStartX.current = e.clientX;
+                  }}
+                  onMouseUp={(e) => {
+                    if (!mouseStartX.current || galleryMedia.length <= 1) {
+                      mouseStartX.current = 0;
+                      return;
+                    }
+                    const diffX = mouseStartX.current - e.clientX;
+                    mouseStartX.current = 0;
+                    const swipeThreshold = 50;
+                    if (diffX > swipeThreshold) {
+                      if (galleryIndex < galleryMedia.length - 1) {
+                        setSlideDirection(1);
+                        setGalleryIndex(prev => prev + 1);
+                      }
+                    } else if (diffX < -swipeThreshold) {
+                      if (galleryIndex > 0) {
+                        setSlideDirection(-1);
+                        setGalleryIndex(prev => prev - 1);
+                      }
+                    }
+                  }}
+                >
+                  <div className="relative z-10 w-full h-full flex items-center justify-center">
+                    {showBack && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        aria-label="Previous media"
+                        className="absolute left-1 z-30 rounded-full h-10 w-10 p-0 bg-white/75 hover:bg-white/95 dark:bg-zinc-900/75 dark:hover:bg-zinc-800/95 border border-slate-900/10 dark:border-white/20 text-slate-900 dark:text-white shadow-lg backdrop-blur-md hover:scale-105 transition-all duration-200 cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSlideDirection(-1);
+                          setGalleryIndex(galleryIndex - 1);
+                        }}
+                      >
+                        <ChevronLeft className="h-5 w-5" />
+                      </Button>
+                    )}
+                    {showNext && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        aria-label="Next media"
+                        className="absolute right-1 z-30 rounded-full h-10 w-10 p-0 bg-white/75 hover:bg-white/95 dark:bg-zinc-900/75 dark:hover:bg-zinc-800/95 border border-slate-900/10 dark:border-white/20 text-slate-900 dark:text-white shadow-lg backdrop-blur-md hover:scale-105 transition-all duration-200 cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSlideDirection(1);
+                          setGalleryIndex(galleryIndex + 1);
+                        }}
+                      >
+                        <ChevronRight className="h-5 w-5" />
+                      </Button>
+                    )}
+
+                    <AnimatePresence initial={false} custom={slideDirection} mode="wait">
+                      <motion.div
+                        key={galleryIndex}
+                        custom={slideDirection}
+                        variants={{
+                          enter: (dir: number) => ({
+                            x: dir > 0 ? 150 : -150,
+                            opacity: 0,
+                            scale: 0.98
+                          }),
+                          center: {
+                            x: 0,
+                            opacity: 1,
+                            scale: 1
+                          },
+                          exit: (dir: number) => ({
+                            x: dir < 0 ? 150 : -150,
+                            opacity: 0,
+                            scale: 0.98
+                          })
+                        }}
+                        initial="enter"
+                        animate="center"
+                        exit="exit"
+                        transition={{
+                          x: { type: "spring", stiffness: 350, damping: 32 },
+                          opacity: { duration: 0.2 }
+                        }}
+                        className="w-full h-full flex items-center justify-center absolute inset-0 px-2"
+                      >
+                        {isVid ? (
+                          <WhatsAppVideoPlayer
+                            src={url || undefined}
+                            autoPlay
+                            priority={FilePriority.CRITICAL}
+                            mimeTypeHint={previewMimeHint}
+                            scopeKey={previewScopeKey}
+                            preload="auto"
+                            className="max-w-full max-h-[92%]"
+                            videoClassName="max-w-full max-h-[68vh]"
+                            maxHeight="68vh"
+                          />
+                        ) : (
+                          <AuthImg
+                            src={url || undefined}
+                            priority={FilePriority.CRITICAL}
+                            mimeTypeHint={previewMimeHint}
+                            scopeKey={previewScopeKey}
+                            alt="Preview"
+                            className="max-w-full max-h-[92%] object-contain shadow-2xl rounded-xl border border-slate-900/10 dark:border-white/15 bg-white/40 dark:bg-black/30"
+                            referrerPolicy="no-referrer"
+                          />
+                        )}
+                      </motion.div>
+                    </AnimatePresence>
+                  </div>
                 </div>
-              );
-            })()}
-          </div>
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
 
@@ -31900,76 +32087,65 @@ export default function App() {
           personIdNames={appNamesDetailList?.personIdNames || []}
         />
 
-        <AnimatePresence>
-          {isNotificationTrayOpen && (
-            <motion.div
-              key="notification-tray-panel"
-              initial={{ opacity: 0, y: 12, scale: 0.96 }}
-              animate={{
-                opacity: 1,
-                y: 0,
-                scale: 1,
-                transition: { type: "spring", stiffness: 380, damping: 28 }
-              }}
-              exit={{
-                opacity: 0,
-                y: 12,
-                scale: 0.96,
-                transition: { duration: 0.16, ease: "easeOut" }
-              }}
-              role="region"
-              aria-label="Recent notifications"
-              className="pointer-events-auto w-full rounded-2xl border border-slate-200/80 dark:border-zinc-700/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden flex flex-col max-h-[65vh]"
-            >
-              <div className="grainy-translucent-header flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/70 dark:border-zinc-700/60 shrink-0">
-                <div className="relative z-10 flex items-center gap-2 min-w-0">
-                  <Bell className="h-4 w-4 text-slate-700 dark:text-zinc-200 shrink-0" />
-                  <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-zinc-100 truncate">
-                    Notifications
-                  </span>
-                  {trayNotifications.length > 0 && (
-                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white/60 dark:bg-zinc-800/70 border border-slate-200/70 dark:border-zinc-700/60 px-1.5 text-[10px] font-bold text-slate-700 dark:text-zinc-200 tabular-nums shrink-0">
-                      {trayNotifications.length}
-                    </span>
-                  )}
-                </div>
-                <div className="relative z-10 flex items-center gap-1 shrink-0">
-                  {trayNotifications.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleClearAllTrayNotifications}
-                      aria-label="Clear all notifications"
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/15 transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      Clear All
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setIsNotificationTrayOpen(false)}
-                    aria-label="Close notification tray"
-                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-900/5 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+        {(() => {
+          const deviceTrayNotifications = trayNotifications.filter(n => n.kind === 'device');
+          return (
+            <>
+              <AnimatePresence>
+                {isNotificationTrayOpen && deviceTrayNotifications.length > 0 && (
+                  <motion.div
+                    key="notification-tray-panel"
+                    initial={{ opacity: 0, y: 12, scale: 0.96 }}
+                    animate={{
+                      opacity: 1,
+                      y: 0,
+                      scale: 1,
+                      transition: { type: "spring", stiffness: 380, damping: 28 }
+                    }}
+                    exit={{
+                      opacity: 0,
+                      y: 12,
+                      scale: 0.96,
+                      transition: { duration: 0.16, ease: "easeOut" }
+                    }}
+                    role="region"
+                    aria-label="Recent device session notifications"
+                    className="pointer-events-auto w-full rounded-2xl border border-slate-200/80 dark:border-zinc-700/80 bg-white/90 dark:bg-zinc-950/90 backdrop-blur-md text-slate-900 dark:text-zinc-100 shadow-2xl overflow-hidden flex flex-col max-h-[65vh]"
                   >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex-1 min-h-0 overflow-y-auto">
-                {trayNotifications.length === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-8 px-4 text-center gap-2">
-                    <div className="h-10 w-10 rounded-full bg-slate-100 dark:bg-zinc-900 flex items-center justify-center text-slate-400 dark:text-zinc-500">
-                      <Bell className="h-5 w-5" />
+                    <div className="grainy-translucent-header flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-200/70 dark:border-zinc-700/60 shrink-0">
+                      <div className="relative z-10 flex items-center gap-2 min-w-0">
+                        <Bell className="h-4 w-4 text-slate-700 dark:text-zinc-200 shrink-0" />
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-zinc-100 truncate">
+                          Device Sessions
+                        </span>
+                        <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-white/60 dark:bg-zinc-800/70 border border-slate-200/70 dark:border-zinc-700/60 px-1.5 text-[10px] font-bold text-slate-700 dark:text-zinc-200 tabular-nums shrink-0">
+                          {deviceTrayNotifications.length}
+                        </span>
+                      </div>
+                      <div className="relative z-10 flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleClearAllTrayNotifications}
+                          aria-label="Clear all device session notifications"
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/15 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Clear All
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setIsNotificationTrayOpen(false)}
+                          aria-label="Close notification tray"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-500 hover:text-slate-800 hover:bg-slate-900/5 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-sm font-medium text-slate-700 dark:text-zinc-300">No recent notifications</p>
-                    <p className="text-xs text-slate-500 dark:text-zinc-500">
-                      Alerts for chats, calls, devices, and facilities will appear here.
-                    </p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-200/80 dark:divide-zinc-800/80">
-                    {trayNotifications.map((notif) => {
+
+                    <div className="flex-1 min-h-0 overflow-y-auto">
+                      <div className="divide-y divide-slate-200/80 dark:divide-zinc-800/80">
+                        {deviceTrayNotifications.map((notif) => {
                       const isExpanded = expandedTrayNotificationId === notif.id;
                       const toggleExpanded = () =>
                         setExpandedTrayNotificationId(prev => (prev === notif.id ? null : notif.id));
@@ -32329,40 +32505,42 @@ export default function App() {
                         </div>
                       );
                     })}
-                  </div>
+                      </div>
+                    </div>
+                  </motion.div>
                 )}
-              </div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              </AnimatePresence>
 
-        {isLoggedIn && (
-          <button
-            type="button"
-            onClick={() => {
-              setIsNotificationTrayOpen(prev => {
-                const next = !prev;
-                if (next) setHasUnreadTrayNotification(false);
-                return next;
-              });
-            }}
-            aria-label={isNotificationTrayOpen ? "Hide notifications" : "Show notifications"}
-            aria-expanded={isNotificationTrayOpen}
-            title="Notifications"
-            className="pointer-events-auto relative h-11 w-11 rounded-full border border-slate-300 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-slate-700 dark:text-zinc-200 shadow-xl hover:bg-slate-50 dark:hover:bg-zinc-800 hover:scale-105 active:scale-95 transition-all flex items-center justify-center cursor-pointer"
-          >
-            <Bell className="h-5 w-5" />
-            {pendingDeviceVerifications.length > 0 ? (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
-                {pendingDeviceVerifications.length}
-              </span>
-            ) : hasUnreadTrayNotification && trayNotifications.length > 0 ? (
-              <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
-                {trayNotifications.length > 99 ? '99+' : trayNotifications.length}
-              </span>
-            ) : null}
-          </button>
-        )}
+              {isLoggedIn && deviceTrayNotifications.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsNotificationTrayOpen(prev => {
+                      const next = !prev;
+                      if (next) setHasUnreadTrayNotification(false);
+                      return next;
+                    });
+                  }}
+                  aria-label={isNotificationTrayOpen ? "Hide device session notifications" : "Show device session notifications"}
+                  aria-expanded={isNotificationTrayOpen}
+                  title="Device Session Notifications"
+                  className="pointer-events-auto relative h-11 w-11 rounded-full border border-slate-300 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-slate-700 dark:text-zinc-200 shadow-xl hover:bg-slate-50 dark:hover:bg-zinc-800 hover:scale-105 active:scale-95 transition-all flex items-center justify-center cursor-pointer"
+                >
+                  <Bell className="h-5 w-5" />
+                  {pendingDeviceVerifications.length > 0 ? (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
+                      {pendingDeviceVerifications.length}
+                    </span>
+                  ) : hasUnreadTrayNotification ? (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-600 text-white text-[10px] font-bold flex items-center justify-center ring-2 ring-white dark:ring-zinc-900 tabular-nums">
+                      {deviceTrayNotifications.length > 99 ? '99+' : deviceTrayNotifications.length}
+                    </span>
+                  ) : null}
+                </button>
+              )}
+            </>
+          );
+        })()}
       </div>
 
       {/* Full Notification Details Modal */}
