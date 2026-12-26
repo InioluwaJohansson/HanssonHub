@@ -1381,12 +1381,7 @@ const ChatGridMediaItem: React.FC<{
   overlay,
 }) => {
   const fullUrl = getFullImageUrl(att.filePath) || undefined;
-  const isVideo =
-    att.type === MessageType.Video ||
-    att.contentType?.startsWith('video/') ||
-    att.filePath?.toLowerCase().endsWith('.mp4') ||
-    att.filePath?.toLowerCase().endsWith('.webm') ||
-    att.filePath?.toLowerCase().endsWith('.mov');
+  const isVideo = classifyReferencedAttachment(att) === 'video';
   const mimeTypeHint = inferMimeTypeFromAttachment(
     att.fileName,
     att.contentType,
@@ -1412,44 +1407,52 @@ const ChatGridMediaItem: React.FC<{
 
   if (standaloneVideo && isVideo) {
     return (
-      <div className="relative rounded-lg overflow-hidden max-w-full min-h-[140px] bg-black/10 flex items-center justify-center">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-label="Open video in File Preview"
+        onClick={handleTileClick}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleTileClick();
+          }
+        }}
+        className="relative rounded-lg overflow-hidden max-w-[320px] w-full min-h-[160px] max-h-[300px] bg-black/90 flex items-center justify-center cursor-pointer group shadow-sm"
+      >
         <AuthVideo
           src={fullUrl}
           priority={FilePriority.CHAT_MEDIA}
           mimeTypeHint={mimeTypeHint}
           scopeKey={scopeKey}
-          controls
+          muted
           playsInline
-          preload="auto"
-          onPlay={() => {
-            if (fullUrl) {
-              void resolveAuthenticatedFileObjectUrl(fullUrl, {
-                priority: FilePriority.CRITICAL,
-                mimeTypeHint,
-                scopeKey,
-              });
-            }
-          }}
-          className="w-full rounded-md shadow-sm max-h-[300px] object-cover bg-black/5"
+          preload="metadata"
+          className="w-full h-full max-h-[300px] object-cover bg-black/20 pointer-events-none transition-transform duration-200 group-hover:scale-[1.02]"
         />
-        {isLoading && !resolvedSrc && (
-          <div className="absolute inset-0 flex items-center justify-center bg-black/25 pointer-events-none">
-            <Loader2 className="h-6 w-6 animate-spin text-white" />
-          </div>
-        )}
-        {hasError && !resolvedSrc && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              void retry(FilePriority.CRITICAL);
-            }}
-            className="absolute inset-0 flex flex-col items-center justify-center bg-black/40 text-white text-xs font-semibold gap-1 cursor-pointer"
-          >
-            <RefreshCw className="h-5 w-5" />
-            <span>Tap to load video</span>
-          </button>
-        )}
+        <div className="absolute inset-0 flex items-center justify-center bg-black/25 group-hover:bg-black/35 transition-colors">
+          {isLoading && !resolvedSrc ? (
+            <div className="h-14 w-14 rounded-full bg-black/55 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-lg">
+              <Loader2 className="h-6 w-6 animate-spin text-white" />
+            </div>
+          ) : hasError && !resolvedSrc ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                void retry(FilePriority.CRITICAL);
+              }}
+              className="flex flex-col items-center justify-center px-4 py-2.5 rounded-xl bg-black/60 backdrop-blur-md border border-white/20 text-white text-xs font-semibold gap-1 cursor-pointer"
+            >
+              <RefreshCw className="h-5 w-5" />
+              <span>Tap to load video</span>
+            </button>
+          ) : (
+            <div className="h-14 w-14 rounded-full bg-black/55 group-hover:bg-black/70 backdrop-blur-md border border-white/25 flex items-center justify-center shadow-xl transition-transform duration-200 group-hover:scale-105">
+              <Play className="h-6 w-6 text-white fill-white translate-x-0.5" />
+            </div>
+          )}
+        </div>
       </div>
     );
   }
@@ -2291,17 +2294,14 @@ const WhatsAppMediaGrid = ({
   if (totalCount === 1) {
     const att = media[0];
     const fullUrl = getFullImageUrl(att.filePath) || undefined;
-    const isVideo =
-      att.type === MessageType.Video ||
-      att.contentType?.startsWith('video/') ||
-      att.filePath?.toLowerCase().endsWith('.mp4') ||
-      att.filePath?.toLowerCase().endsWith('.webm');
+    const isVideo = classifyReferencedAttachment(att) === 'video';
     if (isVideo) {
       return (
         <ChatGridMediaItem
           att={att}
           scopeKey={scopeKey}
           standaloneVideo
+          onClick={() => onMediaClick(fullUrl || "", true)}
         />
       );
     } else {
@@ -2338,7 +2338,7 @@ const WhatsAppMediaGrid = ({
       <div className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden max-w-[320px] w-full aspect-[4/3] bg-transparent border border-black/5 p-0.5">
         {media.map((att, idx) => {
           const fullUrl = getFullImageUrl(att.filePath) || undefined;
-          const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
+          const isVideo = classifyReferencedAttachment(att) === 'video';
           return (
             <ChatGridMediaItem
               key={idx}
@@ -2360,7 +2360,7 @@ const WhatsAppMediaGrid = ({
         <div className="grid grid-cols-2 gap-1 flex-1">
           {media.slice(0, 2).map((att, idx) => {
             const fullUrl = getFullImageUrl(att.filePath) || undefined;
-            const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
+            const isVideo = classifyReferencedAttachment(att) === 'video';
             return (
               <ChatGridMediaItem
                 key={idx}
@@ -2375,7 +2375,7 @@ const WhatsAppMediaGrid = ({
         {(() => {
           const att = media[2];
           const fullUrl = getFullImageUrl(att.filePath) || undefined;
-          const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
+          const isVideo = classifyReferencedAttachment(att) === 'video';
           return (
             <div className="relative w-full h-[48%] overflow-hidden">
               <ChatGridMediaItem
@@ -2398,7 +2398,7 @@ const WhatsAppMediaGrid = ({
     <div className="grid grid-cols-2 gap-1 rounded-xl overflow-hidden max-w-[320px] w-full aspect-square bg-transparent border border-black/5 p-0.5">
       {displayMedia.map((att, idx) => {
         const fullUrl = getFullImageUrl(att.filePath) || undefined;
-        const isVideo = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.toLowerCase().endsWith('.mp4') || att.filePath?.toLowerCase().endsWith('.webm');
+        const isVideo = classifyReferencedAttachment(att) === 'video';
         const isLastItem = idx === 3;
         return (
           <ChatGridMediaItem
@@ -28912,14 +28912,12 @@ export default function App() {
                                                   {/* Dynamic attachments list based on individual attachment type */}
                                                   {msg.attachments && msg.attachments.length > 0 && (() => {
                                                     const mediaAttachments = msg.attachments.filter(att => {
-                                                      const isImg = att.type === MessageType.Image || att.contentType?.startsWith('image/') || att.filePath?.startsWith('data:image');
-                                                      const isVid = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.startsWith('data:video');
-                                                      return isImg || isVid;
+                                                      const kind = classifyReferencedAttachment(att);
+                                                      return kind === 'image' || kind === 'video';
                                                     });
                                                     const otherAttachments = msg.attachments.filter(att => {
-                                                      const isImg = att.type === MessageType.Image || att.contentType?.startsWith('image/') || att.filePath?.startsWith('data:image');
-                                                      const isVid = att.type === MessageType.Video || att.contentType?.startsWith('video/') || att.filePath?.startsWith('data:video');
-                                                      return !isImg && !isVid;
+                                                      const kind = classifyReferencedAttachment(att);
+                                                      return kind !== 'image' && kind !== 'video';
                                                     });
 
                                                     return (
@@ -28936,7 +28934,7 @@ export default function App() {
                                                                 });
                                                                 const clickedAtt = mediaAttachments[idx !== -1 ? idx : 0];
                                                                 if (clickedAtt) {
-                                                                  const isClickedVid = clickedAtt.type === MessageType.Video || clickedAtt.contentType?.startsWith('video/');
+                                                                  const isClickedVid = classifyReferencedAttachment(clickedAtt) === 'video';
                                                                   const fullClickedUrl = getFullImageUrl(clickedAtt.filePath);
                                                                   if (fullClickedUrl) {
                                                                     void resolveAuthenticatedFileObjectUrl(fullClickedUrl, {
@@ -31450,10 +31448,7 @@ export default function App() {
             const activeItem = hasGallery ? galleryMedia[galleryIndex] : null;
             const url = activeItem ? getFullImageUrl(activeItem.filePath) : previewMediaUrl;
             const isVid = activeItem
-              ? (activeItem.type === MessageType.Video ||
-                  activeItem.contentType?.startsWith('video/') ||
-                  activeItem.filePath?.toLowerCase().endsWith('.mp4') ||
-                  activeItem.filePath?.toLowerCase().endsWith('.webm'))
+              ? classifyReferencedAttachment(activeItem) === 'video'
               : false;
             const previewMimeHint = activeItem
               ? inferMimeTypeFromAttachment(activeItem.fileName, activeItem.contentType, isVid ? 'video' : 'image')
@@ -31477,10 +31472,10 @@ export default function App() {
                     </div>
                     <div className="min-w-0">
                       <DialogTitle className="text-base font-bold tracking-tight text-slate-900 dark:text-white leading-tight">
-                        {isVid ? "Video Preview" : "Image Preview"}
+                        File Preview
                       </DialogTitle>
                       <p className="text-[11px] text-slate-600 dark:text-zinc-300 font-medium tracking-wide">
-                        {hasGallery ? `Media ${galleryIndex + 1} of ${galleryMedia.length}` : "Viewing full size media"}
+                        {hasGallery ? `File ${galleryIndex + 1} of ${galleryMedia.length}` : "Viewing full size file"}
                       </p>
                     </div>
                   </div>
@@ -31646,6 +31641,7 @@ export default function App() {
                       >
                         {isVid ? (
                           <WhatsAppVideoPlayer
+                            key={url || galleryIndex}
                             src={url || undefined}
                             autoPlay
                             priority={FilePriority.CRITICAL}

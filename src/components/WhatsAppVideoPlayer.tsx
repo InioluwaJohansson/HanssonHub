@@ -51,7 +51,6 @@ export const WhatsAppVideoPlayer = React.memo(
     const [duration, setDuration] = React.useState(0);
     const [isSpeedBoosted, setIsSpeedBoosted] = React.useState(false);
     const [showCenterIndicator, setShowCenterIndicator] = React.useState(true);
-    const [showBar, setShowBar] = React.useState(true);
     const [isSeeking, setIsSeeking] = React.useState(false);
 
     const clearHideTimer = React.useCallback(() => {
@@ -65,9 +64,6 @@ export const WhatsAppVideoPlayer = React.memo(
       clearHideTimer();
       hideControlsTimerRef.current = setTimeout(() => {
         setShowCenterIndicator(false);
-        if (!isHoldingSpeedRef.current) {
-          setShowBar(false);
-        }
       }, 2200);
     }, [clearHideTimer]);
 
@@ -79,7 +75,6 @@ export const WhatsAppVideoPlayer = React.memo(
       setIsSpeedBoosted(false);
       isHoldingSpeedRef.current = false;
       setShowCenterIndicator(true);
-      setShowBar(true);
       clearHideTimer();
     }, [resolvedUrl, clearHideTimer]);
 
@@ -94,7 +89,6 @@ export const WhatsAppVideoPlayer = React.memo(
       if (autoPlay) {
         video.play().catch(() => {
           setShowCenterIndicator(true);
-          setShowBar(true);
         });
       }
     }, [resolvedUrl, autoPlay]);
@@ -140,19 +134,16 @@ export const WhatsAppVideoPlayer = React.memo(
             .then(() => {
               setIsPlaying(true);
               setShowCenterIndicator(true);
-              setShowBar(true);
               scheduleHideOverlay();
             })
             .catch(() => {
               setIsPlaying(false);
               setShowCenterIndicator(true);
-              setShowBar(true);
             });
         } else {
           video.pause();
           setIsPlaying(false);
           setShowCenterIndicator(true);
-          setShowBar(true);
           clearHideTimer();
         }
       },
@@ -172,7 +163,6 @@ export const WhatsAppVideoPlayer = React.memo(
         }
         isHoldingSpeedRef.current = true;
         setIsSpeedBoosted(true);
-        setShowBar(true);
         clearHideTimer();
         video.muted = false;
         video.volume = 1;
@@ -217,12 +207,11 @@ export const WhatsAppVideoPlayer = React.memo(
       <div
         data-video-control="true"
         className={cn(
-          'relative flex items-center justify-center rounded-xl overflow-hidden bg-black/90 shadow-2xl border border-black/15 dark:border-white/15 select-none group/player',
+          'relative flex items-center justify-center min-w-[min(100%,300px)] rounded-xl overflow-hidden bg-black/90 shadow-2xl border border-black/15 dark:border-white/15 select-none group/player',
           className
         )}
         style={maxHeight ? { maxHeight } : undefined}
         onMouseMove={() => {
-          setShowBar(true);
           if (isPlaying && !isSeeking) {
             setShowCenterIndicator(true);
             scheduleHideOverlay();
@@ -231,7 +220,6 @@ export const WhatsAppVideoPlayer = React.memo(
         onMouseLeave={() => {
           if (isPlaying && !isSeeking && !isSpeedBoosted) {
             setShowCenterIndicator(false);
-            setShowBar(false);
           }
         }}
         onMouseDown={(e) => e.stopPropagation()}
@@ -262,6 +250,11 @@ export const WhatsAppVideoPlayer = React.memo(
                 setDuration(e.currentTarget.duration);
               }
             }}
+            onCanPlay={(e) => {
+              if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
+                setDuration(e.currentTarget.duration);
+              }
+            }}
             onTimeUpdate={(e) => {
               if (!isSeeking) {
                 setCurrentTime(e.currentTarget.currentTime);
@@ -281,7 +274,6 @@ export const WhatsAppVideoPlayer = React.memo(
                 videoRef.current.playbackRate = 1;
               }
               setShowCenterIndicator(true);
-              setShowBar(true);
               clearHideTimer();
             }}
             onEnded={() => {
@@ -292,7 +284,6 @@ export const WhatsAppVideoPlayer = React.memo(
                 videoRef.current.playbackRate = 1;
               }
               setShowCenterIndicator(true);
-              setShowBar(true);
               clearHideTimer();
             }}
           />
@@ -348,17 +339,12 @@ export const WhatsAppVideoPlayer = React.memo(
           </button>
         )}
 
-        {/* Custom Bottom Controls (no fullscreen, no sound/mute button — default volume 100%) */}
+        {/* Custom Bottom Controls (always visible: play/pause, timeline slider, hold-for-2× speed; no fullscreen or mute button — default volume 100%) */}
         {resolvedUrl && (
           <div
             data-video-control="true"
             onClick={(e) => e.stopPropagation()}
-            className={cn(
-              'absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/85 via-black/55 to-transparent px-3 pb-2.5 pt-7 transition-opacity duration-200',
-              !isPlaying || showBar || isSeeking || isSpeedBoosted
-                ? 'opacity-100'
-                : 'opacity-0 pointer-events-none'
-            )}
+            className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/85 via-black/55 to-transparent px-3 pb-2.5 pt-7 opacity-100"
           >
             <div className="flex items-center gap-2.5">
               <button
