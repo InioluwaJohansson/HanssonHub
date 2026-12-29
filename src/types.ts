@@ -1257,6 +1257,25 @@ export interface ToggleCallItemsDto {
   IsSharing?: boolean;
 }
 
+export interface LiveKitTokenResponseDto {
+  serverUrl: string;
+  participantToken: string;
+  roomName: string;
+  identity: string;
+  expiresAtUtc: string;
+}
+
+export interface LiveKitParticipantDto {
+  identity: string;
+  name: string;
+}
+
+export interface LiveKitEnsureRoomResponseDto {
+  callId: number;
+  roomName: string;
+  createdOrAlreadyExists: boolean;
+}
+
 export interface CreateCountryDto {
   countryName: string;
   countryCode: string;
