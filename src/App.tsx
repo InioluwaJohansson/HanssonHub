@@ -9605,31 +9605,6 @@ export default function App() {
     }
   };
 
-  const fetchUnreadCountsForAllChats = async (loadedChats: ChatDto[]) => {
-    const updatedChats = await Promise.all(loadedChats.map(async (chat) => {
-      let count = chat.unreadCount || 0;
-      try {
-        const res = await apiFetch<any>(`/Message/GetUnreadCount?chatId=${chat.id}`, { method: 'GET' });
-        if (res && typeof res.unreadCount === 'number') count = res.unreadCount;
-        else if (res && typeof res.count === 'number') count = res.count;
-        else if (res && typeof res.data === 'number') count = res.data;
-        else if (typeof res === 'number') count = res;
-      } catch {
-        try {
-          const res = await apiFetch<any>(`/Chat/GetUnreadCount?chatId=${chat.id}`, { method: 'GET' });
-          if (res && typeof res.unreadCount === 'number') count = res.unreadCount;
-          else if (res && typeof res.count === 'number') count = res.count;
-          else if (res && typeof res.data === 'number') count = res.data;
-          else if (typeof res === 'number') count = res;
-        } catch {
-          // Keep existing unreadCount if fetch fails
-        }
-      }
-      return { ...chat, unreadCount: count };
-    }));
-    setChats(updatedChats);
-  };
-
   const markChatAsRead = async (chatId: number) => {
     try {
       await apiFetch(`/Message/MarkAsRead?chatId=${chatId}`, { method: 'POST' });
@@ -10538,7 +10513,6 @@ export default function App() {
       });
       setHasLoadedChats(true);
       if (fetchedChats.length > 0) {
-        fetchUnreadCountsForAllChats(fetchedChats);
         const chatsToPreload = fetchedChats
           .filter(c => c.id != null && !preloadedChatMessageIdsRef.current.has(c.id))
           .slice(0, 15);
@@ -31782,6 +31756,11 @@ export default function App() {
                                       )}
                                     </div>
                                     <span className="truncate max-w-[100px]">{p.fullName || "User"}</span>
+                                    {p.isMuted && (
+                                      <span className="inline-flex shrink-0" title={`${p.fullName || "User"} is muted`}>
+                                        <MicOff className="h-3 w-3 text-rose-400" aria-label={`${p.fullName || "User"} is muted`} />
+                                      </span>
+                                    )}
                                   </div>
                                   {isGroupCall && (
                                     isConnected ? (
@@ -31838,6 +31817,11 @@ export default function App() {
                                   <span className="text-lg font-bold text-white tracking-tight truncate max-w-[240px]">
                                     {targetName}
                                   </span>
+                                  {targetMuted && (
+                                    <span className="inline-flex shrink-0" title={`${targetName} is muted`}>
+                                      <MicOff className="h-4 w-4 text-rose-400" aria-label={`${targetName} is muted`} />
+                                    </span>
+                                  )}
                                 </div>
                                 <RemoteCallSoundwave isMuted={targetMuted} stream={targetStream} />
                               </div>
@@ -31860,7 +31844,14 @@ export default function App() {
                                   <span>{userProfile?.getPersonDetailsDto?.firstName ? userProfile.getPersonDetailsDto.firstName[0] : "Y"}</span>
                                 )}
                               </div>
-                              <span className="text-xs font-bold text-white">You</span>
+                              <div className="flex items-center justify-center gap-1.5 max-w-[115px]">
+                                <span className="text-xs font-bold text-white">You</span>
+                                {isCallMuted && (
+                                  <span className="inline-flex shrink-0" title="You are muted">
+                                    <MicOff className="h-3.5 w-3.5 text-rose-400" aria-label="You are muted" />
+                                  </span>
+                                )}
+                              </div>
                               <LocalCallSoundwave isMuted={isCallMuted} stream={localMediaStream} />
                             </div>
 
@@ -31886,7 +31877,14 @@ export default function App() {
                                       <span>{p.fullName ? p.fullName[0] : "P"}</span>
                                     )}
                                   </div>
-                                  <span className="text-xs font-bold text-white truncate max-w-[100px]">{p.fullName || "User"}</span>
+                                  <div className="flex items-center justify-center gap-1.5 max-w-[115px]">
+                                    <span className="text-xs font-bold text-white truncate">{p.fullName || "User"}</span>
+                                    {p.isMuted && (
+                                      <span className="inline-flex shrink-0" title={`${p.fullName || "User"} is muted`}>
+                                        <MicOff className="h-3.5 w-3.5 text-rose-400" aria-label={`${p.fullName || "User"} is muted`} />
+                                      </span>
+                                    )}
+                                  </div>
                                   
                                   {isConnected ? (
                                     <RemoteCallSoundwave isMuted={p.isMuted} stream={remoteStreams[p.personId] || null} />
@@ -34470,6 +34468,11 @@ export default function App() {
                           )}
                         </div>
                         <span className="truncate">{p.fullName || "User"}</span>
+                        {p.isMuted && (
+                          <span className="inline-flex shrink-0" title={`${p.fullName || "User"} is muted`}>
+                            <MicOff className="h-2.5 w-2.5 text-rose-400" aria-label={`${p.fullName || "User"} is muted`} />
+                          </span>
+                        )}
                       </span>
                     </div>
                   </div>
@@ -34578,12 +34581,30 @@ export default function App() {
 
           {/* Call details */}
           <div className="flex flex-col text-left font-sans">
-            <span className="text-xs font-bold text-white max-w-[120px] truncate">
-              {(() => {
-                const callChat = chats.find(c => c.id === activeCall.chatId);
-                return callChat ? getChatDisplayName(callChat) : "Active Call";
-              })()}
-            </span>
+            {(() => {
+              const callChat = chats.find(c => c.id === activeCall.chatId);
+              const displayName = callChat ? getChatDisplayName(callChat) : "Active Call";
+              const isGroupCall = callChat?.isGroup ?? false;
+              const remoteParticipants = (activeCall.participants || []).filter(
+                p => p.personId !== userProfile?.id
+              );
+              const liveTrackList = Object.values(liveKitRemoteTracks) as LiveKitMappedParticipantTrack[];
+              const isRemoteMuted = !isGroupCall && (
+                liveTrackList.length > 0
+                  ? liveTrackList.some(t => t.isMuted)
+                  : remoteParticipants.some(p => p.isMuted)
+              );
+              return (
+                <span className="text-xs font-bold text-white max-w-[140px] flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">{displayName}</span>
+                  {isRemoteMuted && (
+                    <span className="inline-flex shrink-0" title="Muted">
+                      <MicOff className="h-3 w-3 text-rose-400" aria-label="Muted" />
+                    </span>
+                  )}
+                </span>
+              );
+            })()}
             <span className="text-[10px] font-medium text-emerald-400 mt-0.5 flex items-center gap-1">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
               {activeCall.status === CallStatus.Ringing ? "Ringing..." : `In progress • ${formatCallTimer(callDurationSeconds)}`}
