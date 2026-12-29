@@ -1,12 +1,14 @@
 import {
   ConnectionState,
   DisconnectReason,
+  LocalTrackPublication,
   Participant,
   RemoteParticipant,
   Room,
   RoomEvent,
   RoomOptions,
   Track,
+  TrackPublishOptions,
 } from 'livekit-client';
 import { apiFetch } from '../api/client';
 import {
@@ -20,6 +22,14 @@ export const LIVEKIT_MAX_DATA_CHANNEL_BYTES = 16 * 1024;
 const LIVEKIT_JOIN_CANCELLED_MESSAGE = 'LIVEKIT_JOIN_CANCELLED';
 const disconnectingRooms = new WeakSet<Room>();
 const roomIceCleanupMap = new WeakMap<Room, () => void>();
+const roomPublishQueues = new WeakMap<Room, Promise<unknown>>();
+
+const SINGLE_TRACK_PUBLISH_OPTIONS: TrackPublishOptions = {
+  simulcast: false,
+  backupCodec: false,
+  stopMicTrackOnMute: false,
+  red: false,
+};
 
 export interface LiveKitMappedParticipantTrack {
   identity: string;
@@ -670,6 +680,190 @@ export async function safeDisconnectLiveKitRoom(
   }
 }
 
+function enqueueRoomPublishTask<T>(room: Room, task: () => Promise<T>): Promise<T> {
+  const prev = roomPublishQueues.get(room) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => task());
+  const tracked = next.catch(() => undefined);
+  roomPublishQueues.set(room, tracked);
+  return next;
+}
+
+async function prunePublicationsForSource(
+  room: Room,
+  source: Track.Source,
+  keepPublication?: LocalTrackPublication | null
+): Promise<void> {
+  const lp = room.localParticipant;
+  const duplicates: LocalTrackPublication[] = [];
+  lp.trackPublications.forEach((pub) => {
+    if (pub.source !== source) return;
+    if (keepPublication && pub === keepPublication) return;
+    if (keepPublication && keepPublication.trackSid && pub.trackSid === keepPublication.trackSid) return;
+    const msTrack = pub.track?.mediaStreamTrack;
+    const isEnded = !msTrack || msTrack.readyState === 'ended';
+    if (keepPublication || isEnded) {
+      duplicates.push(pub);
+    }
+  });
+
+  // Also ensure screen share never leaves behind a stray screen-share audio track
+  if (source === Track.Source.ScreenShare) {
+    lp.trackPublications.forEach((pub) => {
+      if (pub.source === Track.Source.ScreenShareAudio) {
+        duplicates.push(pub);
+      }
+    });
+  }
+
+  for (const pub of duplicates) {
+    try {
+      if (pub.track) {
+        await lp.unpublishTrack(pub.track, true);
+      }
+    } catch (err) {
+      warnLiveKit('Failed to prune duplicate/stale local publication', {
+        roomName: room.name,
+        source,
+        sid: pub.trackSid,
+        ...sanitizeErrorForLog(err),
+      });
+    }
+  }
+}
+
+function getAllSourcePublications(room: Room, source: Track.Source): LocalTrackPublication[] {
+  const matches: LocalTrackPublication[] = [];
+  room.localParticipant.trackPublications.forEach((pub) => {
+    if (pub.source === source) matches.push(pub);
+  });
+  return matches;
+}
+
+export async function setLiveKitMicrophoneEnabled(
+  room: Room,
+  enabled: boolean
+): Promise<LocalTrackPublication | undefined> {
+  return enqueueRoomPublishTask(room, async () => {
+    if (disconnectingRooms.has(room) || room.state === ConnectionState.Disconnected) {
+      return undefined;
+    }
+
+    const pubs = getAllSourcePublications(room, Track.Source.Microphone);
+    const livePub = pubs.find((p) => p.track?.mediaStreamTrack?.readyState === 'live');
+    if (pubs.length > (livePub ? 1 : 0)) {
+      await prunePublicationsForSource(room, Track.Source.Microphone, livePub ?? null);
+    }
+
+    if (enabled) {
+      if (livePub && !livePub.isMuted) {
+        await prunePublicationsForSource(room, Track.Source.Microphone, livePub);
+        return livePub;
+      }
+      const pub = await room.localParticipant.setMicrophoneEnabled(
+        true,
+        undefined,
+        SINGLE_TRACK_PUBLISH_OPTIONS
+      );
+      await prunePublicationsForSource(room, Track.Source.Microphone, pub ?? livePub ?? null);
+      return pub ?? livePub;
+    }
+
+    if (!livePub && pubs.length === 0) {
+      return undefined;
+    }
+    const pub = await room.localParticipant.setMicrophoneEnabled(
+      false,
+      undefined,
+      SINGLE_TRACK_PUBLISH_OPTIONS
+    );
+    return pub ?? livePub;
+  });
+}
+
+export async function setLiveKitCameraEnabled(
+  room: Room,
+  enabled: boolean
+): Promise<LocalTrackPublication | undefined> {
+  return enqueueRoomPublishTask(room, async () => {
+    if (disconnectingRooms.has(room) || room.state === ConnectionState.Disconnected) {
+      return undefined;
+    }
+
+    const pubs = getAllSourcePublications(room, Track.Source.Camera);
+    const livePub = pubs.find((p) => p.track?.mediaStreamTrack?.readyState === 'live');
+    if (pubs.length > (livePub ? 1 : 0)) {
+      await prunePublicationsForSource(room, Track.Source.Camera, livePub ?? null);
+    }
+
+    if (enabled) {
+      if (livePub && !livePub.isMuted) {
+        await prunePublicationsForSource(room, Track.Source.Camera, livePub);
+        return livePub;
+      }
+      const pub = await room.localParticipant.setCameraEnabled(
+        true,
+        undefined,
+        SINGLE_TRACK_PUBLISH_OPTIONS
+      );
+      await prunePublicationsForSource(room, Track.Source.Camera, pub ?? livePub ?? null);
+      return pub ?? livePub;
+    }
+
+    if (!livePub && pubs.length === 0) {
+      return undefined;
+    }
+    const pub = await room.localParticipant.setCameraEnabled(
+      false,
+      undefined,
+      SINGLE_TRACK_PUBLISH_OPTIONS
+    );
+    return pub ?? livePub;
+  });
+}
+
+export async function setLiveKitScreenShareEnabled(
+  room: Room,
+  enabled: boolean
+): Promise<LocalTrackPublication | undefined> {
+  return enqueueRoomPublishTask(room, async () => {
+    if (disconnectingRooms.has(room) || room.state === ConnectionState.Disconnected) {
+      return undefined;
+    }
+
+    const pubs = getAllSourcePublications(room, Track.Source.ScreenShare);
+    const livePub = pubs.find((p) => p.track?.mediaStreamTrack?.readyState === 'live');
+    if (pubs.length > (livePub ? 1 : 0)) {
+      await prunePublicationsForSource(room, Track.Source.ScreenShare, livePub ?? null);
+    }
+
+    if (enabled) {
+      if (livePub && !livePub.isMuted) {
+        await prunePublicationsForSource(room, Track.Source.ScreenShare, livePub);
+        return livePub;
+      }
+      const pub = await room.localParticipant.setScreenShareEnabled(
+        true,
+        { audio: false },
+        SINGLE_TRACK_PUBLISH_OPTIONS
+      );
+      await prunePublicationsForSource(room, Track.Source.ScreenShare, pub ?? livePub ?? null);
+      return pub ?? livePub;
+    }
+
+    if (!livePub && pubs.length === 0) {
+      await prunePublicationsForSource(room, Track.Source.ScreenShare, null);
+      return undefined;
+    }
+    const pub = await room.localParticipant.setScreenShareEnabled(
+      false,
+      undefined,
+      SINGLE_TRACK_PUBLISH_OPTIONS
+    );
+    await prunePublicationsForSource(room, Track.Source.ScreenShare, null);
+    return pub;
+  });
+}
+
 async function publishAndVerifyLocalMedia(
   room: Room,
   desired: { enableMicrophone: boolean; enableCamera: boolean },
@@ -685,7 +879,7 @@ async function publishAndVerifyLocalMedia(
     if (desired.enableMicrophone && currentMic.published && currentMic.hasLiveTrack && !currentMic.isMuted) {
       logLiveKit('Local microphone already published', { roomName: room.name, ...currentMic });
     } else if (desired.enableMicrophone || currentMic.published) {
-      await room.localParticipant.setMicrophoneEnabled(desired.enableMicrophone);
+      await setLiveKitMicrophoneEnabled(room, desired.enableMicrophone);
       const micStatus = verifyLocalTrackPublication(room, Track.Source.Microphone);
       logLiveKit('Local microphone state updated', {
         roomName: room.name,
@@ -705,29 +899,27 @@ async function publishAndVerifyLocalMedia(
 
   if (callbacks.isCancelled?.()) return;
 
-  if (desired.enableCamera) {
-    try {
-      const currentCam = verifyLocalTrackPublication(room, Track.Source.Camera);
-      if (currentCam.published && currentCam.hasLiveTrack && !currentCam.isMuted) {
-        logLiveKit('Local camera already published', { roomName: room.name, ...currentCam });
-      } else {
-        await room.localParticipant.setCameraEnabled(true);
-        const camStatus = verifyLocalTrackPublication(room, Track.Source.Camera);
-        logLiveKit('Local camera state updated', {
+  try {
+    const currentCam = verifyLocalTrackPublication(room, Track.Source.Camera);
+    if (desired.enableCamera && currentCam.published && currentCam.hasLiveTrack && !currentCam.isMuted) {
+      logLiveKit('Local camera already published', { roomName: room.name, ...currentCam });
+    } else if (desired.enableCamera || currentCam.published) {
+      await setLiveKitCameraEnabled(room, desired.enableCamera);
+      const camStatus = verifyLocalTrackPublication(room, Track.Source.Camera);
+      logLiveKit('Local camera state updated', {
+        roomName: room.name,
+        requested: desired.enableCamera,
+        ...camStatus,
+      });
+      if (desired.enableCamera && !camStatus.published) {
+        warnLiveKit('Camera enabled requested but no published track found', {
           roomName: room.name,
-          requested: true,
-          ...camStatus,
         });
-        if (!camStatus.published) {
-          warnLiveKit('Camera enabled requested but no published track found', {
-            roomName: room.name,
-          });
-        }
       }
-    } catch (err) {
-      warnLiveKit('Failed to enable local camera', sanitizeErrorForLog(err));
-      callbacks.onMediaError?.('camera', err);
     }
+  } catch (err) {
+    warnLiveKit('Failed to update local camera state', sanitizeErrorForLog(err));
+    callbacks.onMediaError?.('camera', err);
   }
 }
 
@@ -736,31 +928,39 @@ async function republishLocalMediaIfNeeded(
   desired: { enableMicrophone: boolean; enableCamera: boolean },
   onMediaError?: (kind: 'microphone' | 'camera', error: unknown) => void
 ): Promise<void> {
-  if (room.state !== ConnectionState.Connected) return;
+  if (room.state !== ConnectionState.Connected || disconnectingRooms.has(room)) return;
 
-  if (desired.enableMicrophone) {
-    const micStatus = verifyLocalTrackPublication(room, Track.Source.Microphone);
-    if (!micStatus.published || !micStatus.hasLiveTrack) {
-      logLiveKit('Republishing microphone after reconnect', { roomName: room.name, ...micStatus });
-      try {
-        await room.localParticipant.setMicrophoneEnabled(true);
-      } catch (err) {
-        warnLiveKit('Failed to republish microphone after reconnect', sanitizeErrorForLog(err));
-        onMediaError?.('microphone', err);
-      }
+  const micStatus = verifyLocalTrackPublication(room, Track.Source.Microphone);
+  if (desired.enableMicrophone && (!micStatus.published || !micStatus.hasLiveTrack || micStatus.isMuted)) {
+    logLiveKit('Reconciling microphone after reconnect', { roomName: room.name, ...micStatus });
+    try {
+      await setLiveKitMicrophoneEnabled(room, true);
+    } catch (err) {
+      warnLiveKit('Failed to republish microphone after reconnect', sanitizeErrorForLog(err));
+      onMediaError?.('microphone', err);
+    }
+  } else if (!desired.enableMicrophone && micStatus.published && !micStatus.isMuted) {
+    try {
+      await setLiveKitMicrophoneEnabled(room, false);
+    } catch (err) {
+      warnLiveKit('Failed to mute microphone after reconnect', sanitizeErrorForLog(err));
     }
   }
 
-  if (desired.enableCamera) {
-    const camStatus = verifyLocalTrackPublication(room, Track.Source.Camera);
-    if (!camStatus.published || !camStatus.hasLiveTrack) {
-      logLiveKit('Republishing camera after reconnect', { roomName: room.name, ...camStatus });
-      try {
-        await room.localParticipant.setCameraEnabled(true);
-      } catch (err) {
-        warnLiveKit('Failed to republish camera after reconnect', sanitizeErrorForLog(err));
-        onMediaError?.('camera', err);
-      }
+  const camStatus = verifyLocalTrackPublication(room, Track.Source.Camera);
+  if (desired.enableCamera && (!camStatus.published || !camStatus.hasLiveTrack || camStatus.isMuted)) {
+    logLiveKit('Reconciling camera after reconnect', { roomName: room.name, ...camStatus });
+    try {
+      await setLiveKitCameraEnabled(room, true);
+    } catch (err) {
+      warnLiveKit('Failed to republish camera after reconnect', sanitizeErrorForLog(err));
+      onMediaError?.('camera', err);
+    }
+  } else if (!desired.enableCamera && camStatus.published && !camStatus.isMuted) {
+    try {
+      await setLiveKitCameraEnabled(room, false);
+    } catch (err) {
+      warnLiveKit('Failed to disable camera after reconnect', sanitizeErrorForLog(err));
     }
   }
 }
@@ -788,22 +988,38 @@ export async function joinLiveKitCallRoom(
 ): Promise<{
   room: Room;
   credentials: LiveKitTokenResponseDto;
+  ensureRoomData: LiveKitEnsureRoomResponseDto;
   participants: LiveKitParticipantDto[];
 }> {
   const isCancelled = () => Boolean(callbacks.isCancelled?.());
 
+  // 1. Get EnsureRoom data using callId before requesting participant token
+  let ensureRoomData: LiveKitEnsureRoomResponseDto;
   try {
-    await ensureLiveKitRoom(callId);
+    ensureRoomData = await ensureLiveKitRoom(callId);
   } catch (err) {
-    warnLiveKit('EnsureRoom warning (continuing to token fetch)', {
+    warnLiveKit('EnsureRoom failed before token fetch', {
       callId,
       ...sanitizeErrorForLog(err),
     });
+    throw err;
   }
+
+  const ensuredCallId = Number(ensureRoomData?.callId || callId);
+  logLiveKit('EnsureRoom data received', {
+    callId: ensuredCallId,
+    roomName: ensureRoomData.roomName,
+    createdOrAlreadyExists: ensureRoomData.createdOrAlreadyExists,
+  });
 
   if (isCancelled()) throw createJoinCancelledError();
 
-  const credentials = await getLiveKitToken(callId);
+  // 2. Get participant token using the ensured callId
+  const rawCredentials = await getLiveKitToken(ensuredCallId);
+  const credentials: LiveKitTokenResponseDto = {
+    ...rawCredentials,
+    roomName: rawCredentials.roomName || ensureRoomData.roomName || '',
+  };
 
   if (isCancelled()) throw createJoinCancelledError();
 
@@ -811,10 +1027,9 @@ export async function joinLiveKitCallRoom(
   const roomOptions: RoomOptions = {
     adaptiveStream: false,
     dynacast: false,
-    publishDefaults: {
-      simulcast: false,
-      backupCodec: false,
-    },
+    singlePeerConnection: true,
+    stopLocalTrackOnUnpublish: true,
+    publishDefaults: SINGLE_TRACK_PUBLISH_OPTIONS,
     ...(forceRelay ? { rtcConfig: { iceTransportPolicy: 'relay' } } : {}),
   };
 
@@ -1088,7 +1303,7 @@ export async function joinLiveKitCallRoom(
 
   let participants: LiveKitParticipantDto[] = [];
   try {
-    participants = await getLiveKitParticipants(callId);
+    participants = await getLiveKitParticipants(ensuredCallId);
   } catch (err) {
     warnLiveKit('Could not fetch initial participants list', sanitizeErrorForLog(err));
   }
@@ -1098,7 +1313,7 @@ export async function joinLiveKitCallRoom(
     throw createJoinCancelledError();
   }
 
-  return { room, credentials, participants };
+  return { room, credentials, ensureRoomData, participants };
 }
 
 export function mergeLiveKitParticipantsIntoCallParticipants(

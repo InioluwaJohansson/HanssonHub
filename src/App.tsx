@@ -103,6 +103,7 @@ import {
   RejectDto,
   IceCandidateDto,
   ToggleCallItemsDto,
+  DeviceCallHandlerDto,
   LiveKitParticipantDto,
   LiveKitTokenResponseDto,
   CreateCountryDto,
@@ -351,6 +352,9 @@ import {
   requestCallMediaPermissions,
   resolveLiveKitPersonId,
   safeDisconnectLiveKitRoom,
+  setLiveKitCameraEnabled,
+  setLiveKitMicrophoneEnabled,
+  setLiveKitScreenShareEnabled,
   verifyLocalTrackPublication,
 } from './lib/livekit';
 import {
@@ -4770,6 +4774,10 @@ export default function App() {
   const [countries, setCountries] = React.useState<GetCountryDto[]>([]);
   const [countriesError, setCountriesError] = React.useState<string | null>(null);
   const [deviceSessions, setDeviceSessions] = React.useState<GetDeviceSessionDto[]>([]);
+  const deviceSessionsRef = React.useRef<GetDeviceSessionDto[]>(deviceSessions);
+  React.useEffect(() => {
+    deviceSessionsRef.current = deviceSessions;
+  }, [deviceSessions]);
   const [isLoadingDeviceSessions, setIsLoadingDeviceSessions] = React.useState<boolean>(false);
   const [hasLoadedDeviceSessions, setHasLoadedDeviceSessions] = React.useState<boolean>(false);
   const deviceSessionsRetrievedRef = React.useRef<boolean>(false);
@@ -7394,6 +7402,7 @@ export default function App() {
   const liveKitRemoteTrackSigsRef = React.useRef<Record<number, string>>({});
   const signalRConfirmedCallIdRef = React.useRef<number | null>(null);
   const signalRCallWaitersRef = React.useRef<Record<number, Array<(dto: CallDto | null) => void>>>({});
+  const ignoredDeviceCallIdsRef = React.useRef<Set<number>>(new Set());
 
   const [liveKitParticipants, setLiveKitParticipants] = React.useState<LiveKitParticipantDto[]>([]);
   const [liveKitCredentials, setLiveKitCredentials] = React.useState<LiveKitTokenResponseDto | null>(null);
@@ -7402,6 +7411,24 @@ export default function App() {
   const [liveKitAudioBlocked, setLiveKitAudioBlocked] = React.useState<boolean>(false);
   const [liveKitActiveSpeakers, setLiveKitActiveSpeakers] = React.useState<string[]>([]);
   const [liveKitRemoteTracks, setLiveKitRemoteTracks] = React.useState<Record<string, LiveKitMappedParticipantTrack>>({});
+
+  const isUserOnCall = Boolean(
+    (activeCall && isCallActive(activeCall)) ||
+    liveKitConnected ||
+    liveKitConnectionState === ConnectionState.Connecting ||
+    liveKitConnectionState === ConnectionState.Reconnecting ||
+    liveKitConnectionState === ConnectionState.SignalReconnecting
+  );
+
+  const isUserOnCallNow = React.useCallback((): boolean => {
+    const cur = activeCallRef.current;
+    const room = liveKitRoomRef.current;
+    return Boolean(
+      (cur && isCallActive(cur)) ||
+      liveKitConnectingRef.current !== null ||
+      (room && room.state !== ConnectionState.Disconnected)
+    );
+  }, [isCallActive]);
 
   const handleUnlockLiveKitAudio = React.useCallback(() => {
     const room = liveKitRoomRef.current;
@@ -7479,6 +7506,38 @@ export default function App() {
       await conn.invoke("ToggleCallItems", toggleCallItemsDto, token).catch(() => {});
     } catch (err) {
       console.warn("[WebRTC] Failed to sync ToggleCallItems:", err);
+    }
+  }, [ensureSignalRChatReady, getCurrentCallPersonId]);
+
+  const sendDeviceCallHandler = React.useCallback(async (callId: number, chatId: number) => {
+    if (!callId) return;
+    try {
+      const conn = (await ensureSignalRChatReady(chatId)) || signalRConnectionRef.current;
+      if (!conn || conn.state !== "Connected") return;
+      const token = localStorage.getItem('token') || '';
+      const { sessionId: jwtSessionId, browserId: jwtBrowserId, personId: jwtPersonId } =
+        getCurrentJwtSessionIdentifiers();
+      const matchedSession = (deviceSessionsRef.current || []).find(
+        (s) =>
+          (jwtSessionId && s.sessionId && String(s.sessionId) === String(jwtSessionId)) ||
+          (jwtBrowserId && s.browserId && String(s.browserId) === String(jwtBrowserId))
+      );
+      const currentPersonId = Number(
+        getCurrentCallPersonId() || jwtPersonId || matchedSession?.personId || 0
+      );
+
+      const deviceCallHandler: DeviceCallHandlerDto = {
+        id: Number(matchedSession?.id || 0),
+        sessionId: String(jwtSessionId || matchedSession?.sessionId || ''),
+        browserId: String(jwtBrowserId || matchedSession?.browserId || ''),
+        personId: currentPersonId,
+        chatId: Number(chatId || 0),
+        callId: Number(callId),
+      };
+
+      await conn.invoke("CallDeviceHandler", deviceCallHandler, token);
+    } catch (err) {
+      console.warn("[SignalR] Failed to invoke CallDeviceHandler:", err);
     }
   }, [ensureSignalRChatReady, getCurrentCallPersonId]);
 
@@ -7813,7 +7872,7 @@ export default function App() {
     _chatId: number,
     callType: CallType
   ) => {
-    if (!callId) return;
+    if (!callId || ignoredDeviceCallIdsRef.current.has(callId)) return;
     // Never invoke /Live/* APIs until SignalR has returned/confirmed this callId
     if (signalRConfirmedCallIdRef.current !== callId) {
       console.log(`[LiveKit] Waiting for SignalR response before starting Live APIs for callId=${callId}`);
@@ -8344,6 +8403,8 @@ export default function App() {
     const chatId = Number(dto.chatId ?? dto.ChatId ?? 0);
     const sdpStr = dto.sdp || dto.Sdp || "";
 
+    if (callId > 0 && ignoredDeviceCallIdsRef.current.has(callId)) return;
+
     if (senderId && currentUserId && senderId === currentUserId) {
       return;
     }
@@ -8444,6 +8505,8 @@ export default function App() {
     const callId = Number(dto.callId ?? dto.CallId ?? 0);
     const sdpStr = dto.sdp || dto.Sdp || "";
 
+    if (callId > 0 && ignoredDeviceCallIdsRef.current.has(callId)) return;
+
     if (senderId && currentUserId && senderId === currentUserId) {
       return;
     }
@@ -8488,6 +8551,8 @@ export default function App() {
     const callId = Number(dto.callId ?? dto.CallId ?? 0);
     const candidateStr = dto.candidate || dto.Candidate || "";
 
+    if (callId > 0 && ignoredDeviceCallIdsRef.current.has(callId)) return;
+
     if (senderId && currentUserId && senderId === currentUserId) {
       return;
     }
@@ -8531,6 +8596,7 @@ export default function App() {
     }
     
     const callId = Number(dto.callId ?? dto.CallId ?? 0);
+    if (callId > 0 && ignoredDeviceCallIdsRef.current.has(callId)) return;
     const isMuted = Boolean(dto.isMuted ?? dto.IsMuted ?? false);
     const isCameraEnabled = Boolean(dto.isCameraEnabled ?? dto.IsCameraEnabled ?? false);
     const isSharing = Boolean(dto.isSharing ?? dto.IsSharing ?? false);
@@ -8555,18 +8621,88 @@ export default function App() {
     });
   }, [getCurrentCallPersonId]);
 
+  const handleDeviceCallHandlerEvent = React.useCallback((payload: any) => {
+    const raw = payload?.data ?? payload?.Data ?? payload;
+    if (!raw || typeof raw !== 'object') return;
+
+    const incomingCallId = Number(raw.callId ?? raw.CallId ?? 0);
+    const incomingChatId = Number(raw.chatId ?? raw.ChatId ?? 0);
+    const incomingPersonId = Number(raw.personId ?? raw.PersonId ?? 0);
+    const incomingSessionId = String(raw.sessionId ?? raw.SessionId ?? '').trim();
+    const incomingBrowserId = String(raw.browserId ?? raw.BrowserId ?? '').trim();
+
+    const currentUserId = getCurrentCallPersonId();
+    if (incomingPersonId && currentUserId && incomingPersonId !== currentUserId) {
+      return;
+    }
+
+    const { sessionId: jwtSessionId, browserId: jwtBrowserId } = getCurrentJwtSessionIdentifiers();
+    const matchedOwnSession = (deviceSessionsRef.current || []).find(
+      (s) =>
+        (jwtSessionId && s.sessionId && String(s.sessionId) === String(jwtSessionId)) ||
+        (jwtBrowserId && s.browserId && String(s.browserId) === String(jwtBrowserId))
+    );
+    const currentSessionId = String(jwtSessionId || matchedOwnSession?.sessionId || '').trim();
+    const currentBrowserId = String(jwtBrowserId || matchedOwnSession?.browserId || '').trim();
+
+    const sessionMatches = Boolean(currentSessionId && incomingSessionId && currentSessionId === incomingSessionId);
+    const browserMatches = Boolean(currentBrowserId && incomingBrowserId && currentBrowserId === incomingBrowserId);
+    const matchesCurrentDevice =
+      (Boolean(currentSessionId) || Boolean(currentBrowserId)) &&
+      (currentSessionId ? sessionMatches : true) &&
+      (currentBrowserId ? browserMatches : true) &&
+      (sessionMatches || browserMatches);
+
+    if (matchesCurrentDevice) {
+      if (incomingCallId > 0) {
+        ignoredDeviceCallIdsRef.current.delete(incomingCallId);
+      }
+      return;
+    }
+
+    if (incomingCallId > 0) {
+      ignoredDeviceCallIdsRef.current.add(incomingCallId);
+      const waiters = signalRCallWaitersRef.current[incomingCallId];
+      if (waiters && waiters.length > 0) {
+        delete signalRCallWaitersRef.current[incomingCallId];
+        waiters.forEach((resolve) => resolve(null));
+      }
+    }
+
+    const matchesActiveOrPendingCall =
+      (incomingCallId > 0 && (
+        activeCallRef.current?.id === incomingCallId ||
+        liveKitCallIdRef.current === incomingCallId ||
+        liveKitConnectingRef.current === incomingCallId ||
+        acceptingCallIdRef.current === incomingCallId
+      )) ||
+      (incomingCallId === 0 && incomingChatId > 0 && activeCallRef.current?.chatId === incomingChatId);
+
+    if (matchesActiveOrPendingCall) {
+      if (acceptingCallIdRef.current === incomingCallId) {
+        acceptingCallIdRef.current = null;
+      }
+      activeCallRef.current = null;
+      setActiveCall(null);
+      cleanupAllPeerConnections();
+      toast.info("Call handled on another device");
+    }
+  }, [cleanupAllPeerConnections, getCurrentCallPersonId]);
+
   const handleCallStatusUpdate = React.useCallback((eventName: "IncomingCall" | "CallAccepted" | "CallRejected" | "CallEnded" | "CallTimedOut" | "ParticipantLeft" | "ParticipantJoined" | "ParticipantJoinedCall" | "ParticipantAddedToCall", payload: any) => {
     if (!payload) return;
     
     const { callDto, isLegacy, legacyData } = parseCallUpdate(payload);
     const currentUserId = getCurrentCallPersonId();
+    const eventCallId = Number(callDto?.id || legacyData?.callId || 0);
+    const isIgnoredForCurrentDevice = eventCallId > 0 && ignoredDeviceCallIdsRef.current.has(eventCallId);
 
     // Deduplicate identical SignalR events arriving via both UpdateChat and direct hub bindings
     const normalizedEvent =
       eventName === "ParticipantJoinedCall" || eventName === "ParticipantAddedToCall"
         ? "ParticipantJoined"
         : eventName;
-    const dedupKey = `${normalizedEvent}:${callDto?.id || legacyData?.callId || 0}:${legacyData?.personId || payload?.personId || payload?.PersonId || ''}`;
+    const dedupKey = `${normalizedEvent}:${eventCallId}:${legacyData?.personId || payload?.personId || payload?.PersonId || ''}`;
     const now = Date.now();
     if (
       recentSignalRCallEventRef.current &&
@@ -8576,9 +8712,19 @@ export default function App() {
       return;
     }
     recentSignalRCallEventRef.current = { key: dedupKey, at: now };
+
+    if (isIgnoredForCurrentDevice) {
+      const isTerminalEvent =
+        eventName === "CallEnded" || eventName === "CallRejected" || eventName === "CallTimedOut";
+      if (!isTerminalEvent) {
+        return;
+      }
+    }
     
     // 1. Update activeCall state
-    if (eventName === "IncomingCall") {
+    if (isIgnoredForCurrentDevice) {
+      // Call is being handled on another device session; keep call logs updated without activating call UI locally.
+    } else if (eventName === "IncomingCall") {
       confirmCallViaSignalR(callDto);
       activeCallRef.current = callDto;
       setActiveCall(callDto);
@@ -8914,21 +9060,44 @@ export default function App() {
     sendToggleCallItemsSync
   ]);
 
-  // Inactivity Logic
+  // Inactivity Logic (paused while user is on an active call)
   const resetInactivityTimer = React.useCallback(() => {
     if (inactivityTimerRef.current) {
       clearTimeout(inactivityTimerRef.current);
+      inactivityTimerRef.current = null;
+    }
+    if (isUserOnCallNow()) {
+      return;
     }
     inactivityTimerRef.current = setTimeout(() => {
-      setIsScreensaverOpen(true);
+      if (!isUserOnCallNow()) {
+        setIsScreensaverOpen(true);
+      }
     }, 60000); // 1 minute
-  }, []);
+  }, [isUserOnCallNow]);
 
   const handleActivity = React.useCallback(() => {
-    if (inactivityTimerRef.current) {
+    if (isUserOnCallNow()) {
+      if (inactivityTimerRef.current) {
+        clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = null;
+      }
+      return;
+    }
+    resetInactivityTimer();
+  }, [isUserOnCallNow, resetInactivityTimer]);
+
+  React.useEffect(() => {
+    if (isUserOnCall) {
+      setIsScreensaverOpen(false);
+      if (inactivityTimerRef.current) {
+        clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = null;
+      }
+    } else {
       resetInactivityTimer();
     }
-  }, [resetInactivityTimer]);
+  }, [isUserOnCall, resetInactivityTimer]);
 
   React.useEffect(() => {
     const events = ['mousedown', 'mousemove', 'keypress', 'scroll', 'touchstart'];
@@ -8946,6 +9115,7 @@ export default function App() {
       });
       if (inactivityTimerRef.current) {
         clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = null;
       }
     };
   }, [handleActivity, resetInactivityTimer]);
@@ -9552,19 +9722,35 @@ export default function App() {
         toast.success(`Outgoing ${effectiveCallType === CallType.Video ? 'video' : 'voice'} call started...`);
 
         await ensureSignalRChatReady(callData.chatId);
+        ignoredDeviceCallIdsRef.current.delete(callData.id);
+        await sendDeviceCallHandler(callData.id, callData.chatId);
         // LiveKit APIs (/Live/EnsureRoom, /Live/Token, /Live/Participants) intentionally start
         // only after SignalR confirms the callId via CallAccepted / ParticipantJoined.
         if (signalRConfirmedCallIdRef.current === callData.id) {
           await connectToLiveKitCall(callData.id, callData.chatId, effectiveCallType);
         }
       } else {
+        if (localStreamRef.current) {
+          localStreamRef.current.getTracks().forEach((t) => {
+            try { t.stop(); } catch {}
+          });
+          localStreamRef.current = null;
+          setLocalMediaStream(null);
+        }
         toast.error("Failed to start call");
       }
     } catch (err) {
+      if (localStreamRef.current && !activeCallRef.current) {
+        localStreamRef.current.getTracks().forEach((t) => {
+          try { t.stop(); } catch {}
+        });
+        localStreamRef.current = null;
+        setLocalMediaStream(null);
+      }
       console.error("Failed to start call", err);
       toast.error("Failed to start call due to error");
     }
-  }, [connectToLiveKitCall, ensureSignalRChatReady, getCurrentCallPersonId]);
+  }, [connectToLiveKitCall, ensureSignalRChatReady, getCurrentCallPersonId, sendDeviceCallHandler]);
 
   const handleEndCall = React.useCallback(async (callId: number) => {
     activeCallRef.current = null;
@@ -9673,24 +9859,52 @@ export default function App() {
 
       const token = localStorage.getItem('token') || '';
       
-      // Send accept call API request first so we don't join a rejected/ended call
+      if (ignoredDeviceCallIdsRef.current.has(callId)) {
+        toast.info("Call handled on another device");
+        return;
+      }
+
+      // Join the SignalR chat group beforehand so AcceptCall notifications arrive reliably
+      await ensureSignalRChatReady(chatId);
+
+      // 1. First start the AcceptCall API before EnsureRoom, Token, and LiveKit publishing
+      let acceptedCallDto: CallDto | null = null;
       try {
-        await apiFetch<any>(`/Call/AcceptCall?callId=${callId}`, {
+        const acceptRes = await apiFetch<any>(`/Call/AcceptCall?callId=${callId}`, {
           method: 'POST',
           headers: {
             'Authorization': `Bearer ${token}`
           },
           body: ''
         });
+        const unwrappedAccept = acceptRes?.data ?? acceptRes;
+        if (
+          unwrappedAccept &&
+          typeof unwrappedAccept === 'object' &&
+          (unwrappedAccept.id || unwrappedAccept.Id || unwrappedAccept.callId || unwrappedAccept.CallId)
+        ) {
+          acceptedCallDto = mapToCallDto(unwrappedAccept);
+        }
       } catch (apiErr: any) {
         console.warn("Accept call API error:", apiErr);
         toast.error(apiErr?.message || "Could not accept call. It may have ended.");
         return;
       }
 
-      const callChat = chatsRef.current.find(c => c.id === chatId);
-      const targetLog = callLogsRef.current.find(l => l.callId === callId || (l as any).id === callId);
-      const callType = normalizeCallTypeValue(activeCallRef.current?.type ?? targetLog?.type ?? (targetLog as any)?.callType ?? CallType.Voice);
+      const resolvedCallId = Number(acceptedCallDto?.id || callId);
+      const resolvedChatId = Number(acceptedCallDto?.chatId || chatId);
+      if (resolvedCallId !== callId) {
+        acceptingCallIdRef.current = resolvedCallId;
+      }
+
+      ignoredDeviceCallIdsRef.current.delete(resolvedCallId);
+      await sendDeviceCallHandler(resolvedCallId, resolvedChatId);
+
+      const callChat = chatsRef.current.find(c => c.id === resolvedChatId);
+      const targetLog = callLogsRef.current.find(l => l.callId === resolvedCallId || (l as any).id === resolvedCallId);
+      const callType = normalizeCallTypeValue(
+        acceptedCallDto?.type ?? activeCallRef.current?.type ?? targetLog?.type ?? (targetLog as any)?.callType ?? CallType.Voice
+      );
       const isVideoCall = callType === CallType.Video;
 
       // Sync refs before requesting permissions
@@ -9708,8 +9922,12 @@ export default function App() {
       setIsCallScreenSharing(false);
 
       const computeNextActiveCall = (prev: CallDto | null): CallDto => {
-        if (prev && prev.id === callId) {
-          const updatedParticipants = (prev.participants || []).map(p => 
+        if (prev && prev.id === resolvedCallId) {
+          const baseParticipants =
+            acceptedCallDto?.participants && acceptedCallDto.participants.length > 0
+              ? acceptedCallDto.participants
+              : (prev.participants || []);
+          const updatedParticipants = baseParticipants.map(p => 
             p.personId === currentUserId ? { ...p, status: CallParticipantStatus.Connected } : p
           );
           if (!updatedParticipants.some(p => p.personId === currentUserId)) {
@@ -9725,22 +9943,32 @@ export default function App() {
           }
           return {
             ...prev,
+            ...(acceptedCallDto || {}),
+            id: resolvedCallId,
+            chatId: resolvedChatId,
             type: callType,
             status: CallStatus.Connected,
-            answeredAt: prev.answeredAt || new Date().toISOString(),
+            answeredAt: acceptedCallDto?.answeredAt || prev.answeredAt || new Date().toISOString(),
             participants: updatedParticipants
           };
         }
 
-        let participants: CallParticipantDto[] = (callChat?.participants || []).map(p => ({
-          personId: p.personId,
-          fullName: p.fullName || 'User',
-          profileImage: p.profileImageUrl || '',
-          isMuted: false,
-          isCameraEnabled: isVideoCall,
-          isScreenSharing: false,
-          status: p.personId === currentUserId ? CallParticipantStatus.Connected : CallParticipantStatus.Ringing
-        }));
+        const sourceParticipants =
+          acceptedCallDto?.participants && acceptedCallDto.participants.length > 0
+            ? acceptedCallDto.participants
+            : (callChat?.participants || []).map(p => ({
+                personId: p.personId,
+                fullName: p.fullName || 'User',
+                profileImage: p.profileImageUrl || '',
+                isMuted: false,
+                isCameraEnabled: isVideoCall,
+                isScreenSharing: false,
+                status: p.personId === currentUserId ? CallParticipantStatus.Connected : CallParticipantStatus.Ringing
+              }));
+
+        let participants: CallParticipantDto[] = sourceParticipants.map(p =>
+          p.personId === currentUserId ? { ...p, status: CallParticipantStatus.Connected } : p
+        );
 
         if (!participants.some(p => p.personId === currentUserId)) {
           participants.push({
@@ -9755,13 +9983,13 @@ export default function App() {
         }
 
         return {
-          id: callId,
-          chatId: chatId,
-          callerPersonId: targetLog?.callerPersonId || (callChat?.participants?.[0]?.personId ?? 0),
+          id: resolvedCallId,
+          chatId: resolvedChatId,
+          callerPersonId: acceptedCallDto?.callerPersonId || targetLog?.callerPersonId || (callChat?.participants?.[0]?.personId ?? 0),
           type: callType,
           status: CallStatus.Connected,
-          startedAt: targetLog?.startedAt || new Date().toISOString(),
-          answeredAt: new Date().toISOString(),
+          startedAt: acceptedCallDto?.startedAt || targetLog?.startedAt || new Date().toISOString(),
+          answeredAt: acceptedCallDto?.answeredAt || new Date().toISOString(),
           endedAt: undefined,
           participants
         };
@@ -9771,7 +9999,6 @@ export default function App() {
       activeCallRef.current = nextCall;
       setActiveCall(nextCall);
 
-      await ensureSignalRChatReady(chatId);
       pendingOffersRef.current = {};
 
       // Request camera & microphone permissions explicitly before joining LiveKit,
@@ -9793,22 +10020,27 @@ export default function App() {
       }
 
       // Wait until SignalR delivers the call response containing callId before invoking /Live/* APIs
-      const confirmedCall = await waitForSignalRCallResponse(callId);
+      const confirmedCall = await waitForSignalRCallResponse(resolvedCallId);
       if (!confirmedCall || activeCallRef.current?.id !== confirmedCall.id) {
-        if (!confirmedCall && activeCallRef.current?.id === callId) {
+        if (!confirmedCall && activeCallRef.current?.id === resolvedCallId) {
           toast.error("Waiting for call SignalR confirmation timed out.");
         }
         return;
       }
 
-      await connectToLiveKitCall(confirmedCall.id, confirmedCall.chatId || chatId, activeCallRef.current?.type || confirmedCall.type || callType);
-      await sendToggleCallItemsSync(confirmedCall.id, confirmedCall.chatId || chatId);
+      // 2. EnsureRoom -> 3. Token -> 4. Connect & initiate LiveKit publishing
+      await connectToLiveKitCall(
+        confirmedCall.id,
+        confirmedCall.chatId || resolvedChatId,
+        activeCallRef.current?.type || confirmedCall.type || callType
+      );
+      await sendToggleCallItemsSync(confirmedCall.id, confirmedCall.chatId || resolvedChatId);
       toast.success("Joined call");
     } catch (err) {
       console.error("Failed to accept call", err);
       toast.error("Failed to accept call");
     } finally {
-      if (acceptingCallIdRef.current === callId) {
+      if (acceptingCallIdRef.current === callId || acceptingCallIdRef.current === activeCallRef.current?.id) {
         acceptingCallIdRef.current = null;
       }
     }
@@ -9818,6 +10050,7 @@ export default function App() {
     ensureSignalRChatReady,
     getCurrentCallPersonId,
     getUserCallStatus,
+    sendDeviceCallHandler,
     sendToggleCallItemsSync,
     waitForSignalRCallResponse
   ]);
@@ -9832,16 +10065,18 @@ export default function App() {
     if (liveKitRoomRef.current) {
       try {
         const room = liveKitRoomRef.current;
-        await room.localParticipant.setMicrophoneEnabled(!nextMuted);
-        if (!nextMuted) {
-          const micPub = verifyLocalTrackPublication(room, LiveKitTrack.Source.Microphone);
-          if (!micPub.published) {
-            isCallMutedRef.current = true;
-            setIsCallMuted(true);
-            toast.error('Microphone could not be enabled. Check permissions and device connection.');
+        await setLiveKitMicrophoneEnabled(room, !nextMuted);
+        if (liveKitRoomRef.current === room) {
+          if (!nextMuted && !isCallMutedRef.current) {
+            const micPub = verifyLocalTrackPublication(room, LiveKitTrack.Source.Microphone);
+            if (!micPub.published) {
+              isCallMutedRef.current = true;
+              setIsCallMuted(true);
+              toast.error('Microphone could not be enabled. Check permissions and device connection.');
+            }
           }
+          syncLiveKitRoomState(room);
         }
-        syncLiveKitRoomState(room);
       } catch (err: any) {
         console.warn("[LiveKit] Failed to toggle microphone:", err);
         if (!nextMuted) {
@@ -9874,16 +10109,18 @@ export default function App() {
     if (liveKitRoomRef.current) {
       try {
         const room = liveKitRoomRef.current;
-        await room.localParticipant.setCameraEnabled(nextCam);
-        if (nextCam) {
-          const camPub = verifyLocalTrackPublication(room, LiveKitTrack.Source.Camera);
-          if (!camPub.published) {
-            isCallCameraEnabledRef.current = false;
-            setIsCallCameraEnabled(false);
-            toast.error('Camera could not be enabled. Check permissions and device connection.');
+        await setLiveKitCameraEnabled(room, nextCam);
+        if (liveKitRoomRef.current === room) {
+          if (nextCam && isCallCameraEnabledRef.current) {
+            const camPub = verifyLocalTrackPublication(room, LiveKitTrack.Source.Camera);
+            if (!camPub.published) {
+              isCallCameraEnabledRef.current = false;
+              setIsCallCameraEnabled(false);
+              toast.error('Camera could not be enabled. Check permissions and device connection.');
+            }
           }
+          syncLiveKitRoomState(room);
         }
-        syncLiveKitRoomState(room);
       } catch (err: any) {
         console.warn("[LiveKit] Failed to toggle camera:", err);
         const isDenied = err?.name === 'NotAllowedError' || err?.name === 'PermissionDeniedError';
@@ -9918,8 +10155,11 @@ export default function App() {
   const stopScreenSharingInternal = React.useCallback(async () => {
     if (liveKitRoomRef.current) {
       try {
-        await liveKitRoomRef.current.localParticipant.setScreenShareEnabled(false);
-        syncLiveKitRoomState(liveKitRoomRef.current);
+        const room = liveKitRoomRef.current;
+        await setLiveKitScreenShareEnabled(room, false);
+        if (liveKitRoomRef.current === room) {
+          syncLiveKitRoomState(room);
+        }
       } catch (err) {
         console.warn("[LiveKit] Failed to stop screen share:", err);
       }
@@ -9978,11 +10218,14 @@ export default function App() {
 
     if (liveKitRoomRef.current) {
       try {
-        await liveKitRoomRef.current.localParticipant.setScreenShareEnabled(true);
-        isCallScreenSharingRef.current = true;
-        setIsCallScreenSharing(true);
-        syncLiveKitRoomState(liveKitRoomRef.current);
-        await sendToggleCallItemsSync(curCall.id, curCall.chatId);
+        const room = liveKitRoomRef.current;
+        await setLiveKitScreenShareEnabled(room, true);
+        if (liveKitRoomRef.current === room) {
+          isCallScreenSharingRef.current = true;
+          setIsCallScreenSharing(true);
+          syncLiveKitRoomState(room);
+          await sendToggleCallItemsSync(curCall.id, curCall.chatId);
+        }
       } catch (err) {
         console.warn("[LiveKit] Screen sharing failed or cancelled by user:", err);
         isCallScreenSharingRef.current = false;
@@ -10357,6 +10600,8 @@ export default function App() {
   handleIceCandidateEventRef.current = handleIceCandidateEvent;
   const handleToggleCallItemsEventRef = React.useRef(handleToggleCallItemsEvent);
   handleToggleCallItemsEventRef.current = handleToggleCallItemsEvent;
+  const handleDeviceCallHandlerEventRef = React.useRef(handleDeviceCallHandlerEvent);
+  handleDeviceCallHandlerEventRef.current = handleDeviceCallHandlerEvent;
 
     React.useEffect(() => {
     if (!isLoggedIn) return;
@@ -11603,6 +11848,8 @@ export default function App() {
         void handleIceCandidateEventRef.current(payload);
       } else if (eventName === "ToggleCallItems") {
         handleToggleCallItemsEventRef.current(payload);
+      } else if (eventName === "DeviceCallHandler") {
+        handleDeviceCallHandlerEventRef.current(payload);
       } else if (eventName === "MessageDeleted" || (payload && (payload.messageId ?? payload.MessageId))) {
         const cid = payload?.chatId ?? payload?.ChatId;
         const mid = payload?.messageId ?? payload?.MessageId;
@@ -11669,6 +11916,10 @@ export default function App() {
 
     hs.on("ToggleCallItems", (dto: any) => {
       handleToggleCallItemsEventRef.current(dto);
+    });
+
+    hs.on("DeviceCallHandler", (dto: any) => {
+      handleDeviceCallHandlerEventRef.current(dto);
     });
 
     const onUserTyping = (dto: any) => {
@@ -11998,6 +12249,8 @@ export default function App() {
        hs.off("Answer");
        hs.off("IceCandidate");
        hs.off("ToggleCallItems");
+       hs.off("DeviceCallHandler");
+       ignoredDeviceCallIdsRef.current.clear();
         
         // Clear typing timeouts
         if (typingTimeoutsRef.current) {
@@ -19894,7 +20147,7 @@ export default function App() {
         speechRecognitionRef.current.abort();
       } catch (e) {}
     }
-    if (localStreamRef.current) {
+    if (!isUserOnCallNow() && localStreamRef.current) {
       localStreamRef.current.getAudioTracks().forEach(t => { t.enabled = false; });
     }
 
@@ -19913,7 +20166,7 @@ export default function App() {
         // Restore microphone input after cooldown buffer
         setTimeout(() => {
           if (!isFridaySpeakingRef.current) {
-            if (localStreamRef.current && !isCallMuted) {
+            if (!isUserOnCallNow() && localStreamRef.current && !isCallMuted) {
               localStreamRef.current.getAudioTracks().forEach(t => { t.enabled = true; });
             }
             if (speechRecognitionRef.current && isMicOverlayActiveRef.current) {
@@ -19928,7 +20181,7 @@ export default function App() {
       utterance.onstart = () => {
         isFridaySpeakingRef.current = true;
         setIsFridaySpeaking(true);
-        if (localStreamRef.current) {
+        if (!isUserOnCallNow() && localStreamRef.current) {
           localStreamRef.current.getAudioTracks().forEach(t => { t.enabled = false; });
         }
       };
@@ -20311,6 +20564,13 @@ export default function App() {
       lower.includes("go to screensaver") || lower.includes("open screensaver") || lower.includes("start screensaver") ||
       lower.includes("show screensaver") || lower.includes("launch screensaver")
     ) {
+      if (isUserOnCallNow()) {
+        setIsScreensaverOpen(false);
+        setIsMicMinimized(true);
+        speakVoiceResponse("Screensaver is disabled while you are on a call.");
+        toast.info("Screensaver is disabled while on a call");
+        return;
+      }
       setIsScreensaverOpen(true);
       setIsMicMinimized(true);
       speakVoiceResponse("Opening screensaver.");
@@ -33986,7 +34246,7 @@ export default function App() {
       )}
 
       <AnimatePresence>
-        {isScreensaverOpen && (() => {
+        {isScreensaverOpen && !isUserOnCall && (() => {
           const isDarkTheme = theme === 'dark';
           const camIds = (userProfile.cameraIds || []).filter((camId) => {
             const camDto = (cameras || []).find(c => c.id.toString() === camId.toString());

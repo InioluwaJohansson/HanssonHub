@@ -1257,6 +1257,21 @@ export interface ToggleCallItemsDto {
   IsSharing?: boolean;
 }
 
+export interface DeviceCallHandlerDto {
+  id: number;
+  sessionId: string;
+  browserId: string;
+  personId: number;
+  chatId: number;
+  callId: number;
+  Id?: number;
+  SessionId?: string;
+  BrowserId?: string;
+  PersonId?: number;
+  ChatId?: number;
+  CallId?: number;
+}
+
 export interface LiveKitTokenResponseDto {
   serverUrl: string;
   participantToken: string;
