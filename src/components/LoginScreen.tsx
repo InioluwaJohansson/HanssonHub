@@ -231,17 +231,25 @@ export function LoginScreen({ onLoginSuccess, theme, toggleTheme }: LoginScreenP
     setIsLoggingIn(true);
     try {
       await refreshDeviceSessionHighEntropyInfo();
-      const response = await api.get('/User/Login', {
-        params: {
+      const response = await api.post(
+        '/User/Login',
+        {
           userName: username,
           password: password,
         },
-        headers: {
-          accept: '*/*',
-        },
-      });
+        {
+          headers: {
+            accept: '*/*',
+            'Content-Type': 'application/json',
+          },
+        }
+      );
 
       const result = response.data;
+
+      if (!result) {
+        throw new Error('Invalid logical response from server');
+      }
       
       if (result.success || result.status || result.token) {
         if (requiresAuthCodeForRole(result.data)) {
