@@ -29836,13 +29836,6 @@ export default function App() {
                                           ? (`${callerUser.getPersonDetailsDto?.firstName || ''} ${callerUser.getPersonDetailsDto?.lastName || ''}`.trim() || callerUser.getUserDto?.userName || `User ${log.callerPersonId}`)
                                           : (appNamesDetailList?.personIdNames || []).find(p => p.id?.toString() === log.callerPersonId?.toString())?.name;
 
-                                        const otherParticipant = (chat?.participants || []).find(p => p.personId !== userProfile?.id);
-                                        const otherUser = (allUsers || []).find(u => u.id === otherParticipant?.personId);
-                                        const nonGroupName = otherUser
-                                          ? (`${otherUser.getPersonDetailsDto?.firstName || ''} ${otherUser.getPersonDetailsDto?.lastName || ''}`.trim() || otherUser.getUserDto?.userName || 'User')
-                                          : (otherParticipant?.fullName || (chat ? getChatDisplayName(chat) : 'User'));
-                                        const nonGroupImage = otherUser?.getPersonDetailsDto?.imageUrl || otherParticipant?.profileImageUrl || (chat ? getChatDisplayImageUrl(chat) : null);
-
                                         return (
                                           <motion.div
                                             key={log.id ? `chat-call-${log.id}` : `chat-call-${log.callId || idx}-${log.startedAt}-${idx}`}
@@ -29871,19 +29864,6 @@ export default function App() {
                                                   <p className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 truncate">
                                                     {callerName}
                                                   </p>
-                                                </div>
-                                              ) : !chat?.isGroup ? (
-                                                <div className="flex items-center gap-1.5 mb-1.5 pb-1 border-b border-black/5 dark:border-white/10">
-                                                  <div className="h-4 w-4 rounded-full overflow-hidden shrink-0 border border-slate-200 dark:border-zinc-700 bg-slate-100 dark:bg-zinc-800 flex items-center justify-center text-[8px] font-bold text-slate-600 dark:text-zinc-300">
-                                                    {nonGroupImage ? (
-                                                      <AuthImg src={getFullImageUrl(nonGroupImage)} alt={nonGroupName} className="h-full w-full object-cover" />
-                                                    ) : (
-                                                      <span>{nonGroupName ? nonGroupName[0] : "U"}</span>
-                                                    )}
-                                                  </div>
-                                                  <span className="text-[11px] font-bold text-slate-800 dark:text-zinc-200 truncate">
-                                                    {nonGroupName}
-                                                  </span>
                                                 </div>
                                               ) : null}
                                               <div className="flex items-center gap-3 pr-1">
