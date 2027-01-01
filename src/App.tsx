@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Sidebar, NavView } from './components/Sidebar';
 import { DeviceCard, UtilityCountdown } from './components/DeviceCard';
+import { ChatMessageContent } from './components/ChatMessageContent';
 import { 
   INITIAL_DEVICES, 
   ROOMS, 
@@ -2741,7 +2742,7 @@ const CustomAudioPlayer = ({
               <span>Converting audio to text...</span>
             </div>
           ) : (
-            <p className="text-[12px] leading-relaxed text-slate-700 dark:text-zinc-200 font-normal whitespace-pre-wrap select-text">
+            <p className="text-[12px] leading-relaxed text-slate-700 dark:text-zinc-200 font-normal whitespace-pre-wrap break-words [overflow-wrap:anywhere] select-text">
               "{transcriptionText}"
             </p>
           )}
@@ -29992,7 +29993,7 @@ export default function App() {
                                           )}
                                           <div 
                                             className={cn(
-                                              "group/msg relative max-w-[85%] lg:max-w-[70%] xl:max-w-[60%] p-2 rounded-xl shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] transition-all duration-500",
+                                              "group/msg relative min-w-0 max-w-[85%] lg:max-w-[70%] xl:max-w-[60%] p-2 rounded-xl shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] overflow-hidden transition-all duration-500",
                                               highlightedMessageId === msg.id 
                                                 ? (isMe
                                                     ? "bg-[#b9efbe] dark:bg-[#0d624d] rounded-tr-none ml-4 ring-2 ring-[#25d366]/70 shadow-md text-[#111b21] dark:text-[#e9edef]"
@@ -30027,12 +30028,12 @@ export default function App() {
                                             onMouseLeave={() => clearTimeout(longPressTimeout.current)}
                                           >
                                             {!isMe && (
-                                              <div className="px-1 mb-1">
-                                                <span className="text-xs font-bold text-primary tracking-tight">{getMessageSenderName(msg)}</span>
+                                              <div className="px-1 mb-1 min-w-0">
+                                                <span className="text-xs font-bold text-primary tracking-tight block truncate">{getMessageSenderName(msg)}</span>
                                               </div>
                                             )}
 
-                                            <div className="px-1 py-0.5">
+                                            <div className="px-1 py-0.5 min-w-0">
                                               {msg.isDeleted ? (
                                                 <div className="flex items-center gap-2 text-slate-400/80 italic text-[14px] py-1.5 select-none min-w-[175px]">
                                                   <Ban className="h-4 w-4 text-slate-400/50 shrink-0" />
@@ -30188,12 +30189,11 @@ export default function App() {
 
                                                   {/* Message text content */}
                                                   {msg.content && (
-                                                    <p className={cn(
-                                                      "text-[14.5px] leading-[1.4] text-[#111b21] dark:text-zinc-100 whitespace-pre-wrap",
-                                                      msg.attachments && msg.attachments.length > 0 ? "mt-2" : "mt-0"
-                                                    )}>
-                                                      {msg.content}
-                                                    </p>
+                                                    <ChatMessageContent
+                                                      content={msg.content}
+                                                      isMe={isMe}
+                                                      hasAttachments={Boolean(msg.attachments && msg.attachments.length > 0)}
+                                                    />
                                                   )}
                                                 </>
                                               )}
